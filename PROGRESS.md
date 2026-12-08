@@ -19,6 +19,18 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - nevnodev fork: save wording, SDK from the fork, PC typing off for now
+- Save and delete messages say "Please don't turn off your device." (src/game/save_text.cpp: the English storage
+  locale, locale/ENGLISH.loc, rewritten after 0xD67A0 loads it into [0x3651AC]). Seen in the add-on's speech log.
+- The sdk submodule now follows nevnodev/XboxXBERecomp, branch screen-reader (ea22e2d, on f54de77): the settings
+  window speaks through the fn2-access screen reader add-on's fn2access_Speak when its version.dll is beside the exe.
+- PC keyboard typing on the on-screen keyboard (src/game/typing.cpp): the crash is fixed (the runtime's port poller
+  thread ran guest code; characters now wait for the menus' own thread) and each typed character is spoken. But no
+  key event has reached the keyboard yet: by name the game's 0x19EDF0 reaches gSM and gEH (gEH.getCurrentLocalEventHandler
+  answers "[function]"), yet gEH.submitKeyEvent(code, "254") and _root.gVKB.* calls leave the field, and its sounds,
+  unchanged. So it is off unless FN2_PC_TYPING=1. Next: find where the VKB's handler really lives (showVirKB's
+  wrapper movie) or route keys through the native APT key path.
+
 ### 2026-11-27 - v1.0 tagged again (Harry removed the first v1.0 release)
 Harry tested 5e1f0be ("All working") and asked for the release again as v1.0, with new screenshots. README: from the
 GPU-VM (1920x800, D3D12, aspect screen) a new hero (the Staples Center, round 1), the main menu with Quit (the top of
