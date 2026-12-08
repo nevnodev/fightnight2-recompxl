@@ -19,6 +19,15 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - macOS: the game runs headless and natively on Apple Silicon (branch mac-port)
+Start of the universal Mac build (plan: arm64 + x86_64, Vulkan graphics later). On an M1 Max, macOS 27.2, Apple
+clang 21: the generated code (65 files) compiles for arm64 unchanged in 23 s. SDK fork branch mac-port (7564d11, from
+f54de77): a macOS memory path (shm_open, the guest space read-write up front because host pages are 16 KB), no x86
+intrinsics off x86, ucontext fibers with _XOPEN_SOURCE, the harness build script on macOS (ARCH, spaces in paths, bash
+3.2). `GAME=<the iso> scripts/smoke.sh`: SMOKE OK natively on arm64 (menu 67 draws a frame, fight 552, no traps);
+the reference renderer's frame 4500 shows the fight at the Staples Center. `ARCH=x86_64` builds too and reaches
+the main menu at 60 fps under Rosetta. Next: a CMake path for macOS, then an SDL3 window, audio and input.
+
 ### 2026-11-27 - v1.0 tagged again (Harry removed the first v1.0 release)
 Harry tested 5e1f0be ("All working") and asked for the release again as v1.0, with new screenshots. README: from the
 GPU-VM (1920x800, D3D12, aspect screen) a new hero (the Staples Center, round 1), the main menu with Quit (the top of
