@@ -33,6 +33,7 @@
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
+#include "game/access.h"
 
 namespace fn2 {
 extern bool smooth_motion, skip_intro, modern_buttons, unlock_all, hide_hud;
@@ -299,7 +300,7 @@ bool PcFightShown() { return g_fight; }
 
 // the pause menu's key handler (thiscall: buttons, ?; ret 8)
 X86_EXTERN_FUNC(__imp__sub_000ECCD0);
-X86_FUNC(sub_000ECCD0) {
+static void PcItemButton(X86Context& ctx, uint8_t* base) {
     const int64_t key = fn2::g_fight_key.exchange(0);
     if (key && fn2::NowMs() - key < 500) {
         const uint32_t manager = kernel::R32(kernel::R32(0x365028) + 0x30);
@@ -311,10 +312,12 @@ X86_FUNC(sub_000ECCD0) {
     }
     __imp__sub_000ECCD0(ctx, base);
 }
+// the built-in screen reader sees it too (game/access_hooks.cpp)
+X86_FUNC(sub_000ECCD0) { fn2::access::Around(0x0ECCD0, ctx, base, PcItemButton); }
 
 // the fight's Settings panel: built (thiscall: the manager; ret 4)
 X86_EXTERN_FUNC(__imp__sub_000EE1D0);
-X86_FUNC(sub_000EE1D0) {
+static void PcSettingsBuilt(X86Context& ctx, uint8_t* base) {
     if (!fn2::g_fight) {
         __imp__sub_000EE1D0(ctx, base);
         return;
@@ -343,6 +346,8 @@ X86_FUNC(sub_000EE1D0) {
     ctx.eax = result;
     LOGR("fn2: PC Settings: the fight's Settings panel shows the PC settings");
 }
+// the built-in screen reader sees it too (game/access_hooks.cpp)
+X86_FUNC(sub_000EE1D0) { fn2::access::Around(0x0EE1D0, ctx, base, PcSettingsBuilt); }
 
 // the heap (size, flags; cdecl): while the panel builds ours, a slider row's 0xA0 is a list row's 0xD0
 X86_EXTERN_FUNC(__imp__sub_0014ABB0);

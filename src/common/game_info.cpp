@@ -8,6 +8,10 @@
 #include "core/input.h"
 #include "core/log.h"
 
+namespace fn2::access {
+void Init();  // src/game/access.cpp
+}
+
 namespace fn2 {
 void TestPad(int port, input::Pad& pad);                 // test_pad.cpp: FN2_PAD_FILE
 bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
@@ -107,6 +111,7 @@ void Init() {
         modern_buttons = *e == '1';
         LOGR("fn2: FN2_MODERN_BUTTONS=%c", *e);
     }
+    access::Init();  // the built-in screen reader (src/game/access.cpp)
 }
 }  // namespace
 }  // namespace fn2
