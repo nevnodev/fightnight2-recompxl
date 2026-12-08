@@ -57,3 +57,41 @@ X86_FUNC(sub_000D67A0) {
     const int count = fn2::Rewrite(buf, n, fn2::U16("your Xbox console."), fn2::U16("your device."));
     LOGR("fn2: the save messages say \"your device\" (%d of them)", count);
 }
+
+// Saves take 4 seconds on the Xbox and almost nothing on a PC. Two timers make up the 4 (the Xbox rule that a save
+// message stays up long enough to read), both cut here; the files are written as soon as the save starts either way.
+// 1. The storage worker (the message queue object 0x198B41 makes, thread 0x198698) holds each operation's result for
+//    a minimum time: [0x391F38] seconds, set to 3 by 0x198B41, times 1000 into a countdown at 0x19AEF4 (and two more
+//    places). Set to 0 the result comes the next frame.
+// 2. The storage manager's vtable+0x0C (0xD4500) gives the popup's default button; a negative one -n makes
+//    m_stdPopup.showStorageEx close it after n seconds (setInterval(_resetTimer, -1000 * n), and _resetTimer calls
+//    FE_StorageResetTimer, which marks the step done). "Saving..." is -3 and "Save Complete." -1; every timed message
+//    here lasts 1 second (the shortest the popup can do), so a screen reader still has time to say them.
+// A save went from about 4 seconds to 2.
+X86_EXTERN_FUNC(__imp__sub_00198B41);
+X86_FUNC(sub_00198B41) {
+    __imp__sub_00198B41(ctx, base);
+    if (kernel::R32(0x391F38) == 3) {
+        kernel::W32(0x391F38, 0);
+        LOGR("fn2: saves without the Xbox's 3-second minimum");
+    }
+}
+
+X86_EXTERN_FUNC(__imp__sub_000D4500);
+X86_FUNC(sub_000D4500) {
+    __imp__sub_000D4500(ctx, base);
+    if (int8_t(ctx.eax & 0xFF) < -1) ctx.eax = (ctx.eax & ~0xFFu) | 0xFFu;
+}
+
+// The storage object's constructor (0x14BFE0) sleeps 1 second, every time: a 1.04 s freeze at boot when the save
+// messages load (0xD67A0 -> 0x14C110 -> 0x14BFE0), and again wherever the game makes one. Its call of the game's
+// Sleep wrapper (0x234320, cdecl, Sleep(ms) with alertable 1) from 0x14C04B is skipped.
+X86_EXTERN_FUNC(__imp__sub_00234320);
+X86_FUNC(sub_00234320) {
+    if (kernel::R32(ctx.esp) == 0x14C050 && kernel::R32(ctx.esp + 4) == 1000) {
+        ctx.eax = 0;
+        ctx.esp += 4;  // ret
+        return;
+    }
+    __imp__sub_00234320(ctx, base);
+}

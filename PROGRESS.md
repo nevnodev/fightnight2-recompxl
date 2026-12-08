@@ -19,6 +19,20 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - Faster saves, the boot freeze gone, a frame stall watchdog
+- Saves took about 4 s though the files are written at once. Two Xbox minimums (src/game/save_text.cpp): the storage
+  worker (queue object from 0x198B41, thread 0x198698) holds every result for [0x391F38] = 3 s (x1000 at 0x19AEF4),
+  now 0; and the popup's default button from the storage manager's vtable+0x0C (0xD4500), -3 for "Saving..." and -1
+  for "Save Complete.", which m_stdPopup.showStorageEx turns into setInterval(_resetTimer, -1000 * n), now -1 at most.
+  A settings save went from 4.1 s to 1.8 s (FEA_SaveSettings to the next screen); the setting was there after a restart.
+- The rare 1.04 s freeze: the storage object's constructor 0x14BFE0 always calls Sleep(1000) (0x234320 from
+  0x14C04B), at boot when the save messages load and again wherever one is made. That call is skipped; boot to
+  PRESS START went from about 10 s to 5 s, the profile still loads.
+- src/game/watchdog.cpp: when no frame has reached the screen for 0.5 s (counted in 0x218960 and 0x219000, the callers
+  of D3DDevice_Swap) the game thread's stack is logged, guest functions by FightNight2.dll's exports; not while
+  paused unfocused. It found the Sleep(1000) on its first run. Next: the 3.7 s EA Trax freeze if it comes back.
+- Once the first start after these hooks hung at "Game code: compiling 0 files"; killed, the next start was fine.
+
 ### 2026-12-08 - nevnodev fork: save wording, SDK from the fork, PC typing off for now
 - Save and delete messages say "Please don't turn off your device." (src/game/save_text.cpp: the English storage
   locale, locale/ENGLISH.loc, rewritten after 0xD67A0 loads it into [0x3651AC]). Seen in the add-on's speech log.
