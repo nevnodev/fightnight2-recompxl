@@ -1,4 +1,4 @@
 [submodule "sdk"]
 	path = sdk
-	url = https://github.com/hk21x/XboxXBERecomp.git
-	branch = main
+	url = https://github.com/nevnodev/XboxXBERecomp.git
+	branch = mac-port
