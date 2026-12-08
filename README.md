@@ -246,7 +246,7 @@ Keys and buttons can be changed in the settings window's **Controls** page.
 Windows and no admin rights needed. It and a build from source both make the game's code on your own PC from your own
 disc: it is never downloaded, only the program around it.
 
-1. Download `FightNight2Launcher.exe` from the [latest release](https://github.com/hk21x/fightnight2-recomp/releases/latest).
+1. Download `FightNight2Launcher.exe` from the [latest release](https://github.com/nevnodev/fightnight2-recompxl/releases/latest).
 2. Put it in a folder of its own with a short path (for example `C:\Games\FightNight2`) and run it. Everything it makes
    goes in a `FightNight2` folder beside it. Windows may warn about an unrecognised app: choose **More info**, then
    **Run anyway**.
@@ -322,7 +322,7 @@ to talk about the port with other players.
 
 For developers.
 
-1. Clone with submodules: `git clone --recurse-submodules https://github.com/hk21x/fightnight2-recomp`.
+1. Clone with submodules: `git clone --recurse-submodules https://github.com/nevnodev/fightnight2-recompxl`.
 2. Put your disc in `assets`: an `.iso`, or `default.xbe` with the game's folders beside it.
 3. Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake
    tools for Windows** (`build.bat` offers to add the last two), and run `build.bat`. The first build recompiles the
