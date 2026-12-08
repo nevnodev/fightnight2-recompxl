@@ -19,6 +19,14 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - macOS: a universal CMake build (presets mac-release, mac-debug)
+`cmake --preset mac-release && cmake --build --preset mac-release --target FightNight2` on the M1 Max: zydis, toml++,
+ImGui and SDL3 fetched, xbe_recomp built, the xbe recompiled (output byte for byte the Windows copy's generated/game),
+FightNight2 a universal Mach-O (x86_64 + arm64) in 57 s. For now it is the headless harness host (sdk cmake: off
+Windows the harness's stand ins replace window, SDL input, XAudio2 and D3D). Both slices (x86_64 through Rosetta)
+play scripts/pad/fight.txt for 150 s: title, Select Venue, the fight from 56 s at 50 frames a second to the end, no
+traps. Next: an SDL3 window, audio and input in place of the stand ins.
+
 ### 2026-12-08 - macOS: the game runs headless and natively on Apple Silicon (branch mac-port)
 Start of the universal Mac build (plan: arm64 + x86_64, Vulkan graphics later). On an M1 Max, macOS 27.2, Apple
 clang 21: the generated code (65 files) compiles for arm64 unchanged in 23 s. SDK fork branch mac-port (7564d11, from
