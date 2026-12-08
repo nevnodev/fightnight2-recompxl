@@ -222,7 +222,7 @@ static int Clobbered(const char* t) {
 
 #define MAX_FIXED 256
 static char g_fixed_id[MAX_FIXED][32];
-static char g_fixed_text[MAX_FIXED][256];
+static char g_fixed_text[MAX_FIXED][512];
 static int g_fixed_n, g_fixed_next;
 
 static const char* FixedText(const char* id) {
@@ -304,7 +304,7 @@ static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown,
     }
     uint32_t p = 0;
     Rd32(base, obj + 0x54, &p);
-    char found[256];
+    char found[1024];
     if (FindByTail(base, shown + 8, p, found, sizeof found)) {
         KeepFixed(id, found);
         lstrcpynA(shown, found, cap);
@@ -313,7 +313,7 @@ static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown,
     // not found: say the intact part only
     int i = 8;
     while (shown[i] == ' ') i++;
-    char rest[256];
+    char rest[1024];
     lstrcpynA(rest, shown + i, sizeof rest);
     lstrcpynA(shown, rest, cap);
 }
@@ -330,12 +330,12 @@ static int g_verbose;
 static uint32_t g_trace_last;
 static unsigned g_trace_repeats;
 static void Trace(const char* kind, const char* a, const char* b) {
-    char line[600];
-    char clean[3][200];
+    char line[1600];
+    char clean[3][520];
     const char* src[3] = {kind, a, b ? b : ""};
     for (int k = 0; k < 3; k++) {
         int n = 0;
-        for (const char* s = src[k]; *s && n < 199; s++) clean[k][n++] = ((uint8_t)*s < 0x20) ? '?' : *s;
+        for (const char* s = src[k]; *s && n < 519; s++) clean[k][n++] = ((uint8_t)*s < 0x20) ? '?' : *s;
         clean[k][n] = 0;
     }
     if (b)
@@ -364,7 +364,7 @@ static void Quiet(int i, X86Regs* ctx, uint8_t* base) {
         MenuOnCommand(cmd);
         g_orig[i](ctx, base);
     } else if (kTargets[i].flags & FLAG_TEXT) {
-        char text_id[256], shown[256];
+        char text_id[1024], shown[1024];
         FieldString(base, arg1, 0x54, text_id, sizeof(text_id));
         g_orig[i](ctx, base);
         FieldString(base, arg1, 0x54, shown, sizeof(shown));
@@ -839,7 +839,7 @@ static void Common(int i, X86Regs* ctx, uint8_t* base) {
     uint32_t arg1 = 0;
     Rd32(base, esp + 4, &arg1);
     if (kTargets[i].flags & FLAG_SCAN) at = ScanObject(line, at, sizeof(line), base, "A1", arg1);
-    char text_id[256] = "";
+    char text_id[1024] = "";
     if (kTargets[i].flags & FLAG_TEXT) FieldString(base, arg1, 0x54, text_id, sizeof(text_id));
     if (kTargets[i].flags & FLAG_COMMAND) {
         char cmd[256];
@@ -851,7 +851,7 @@ static void Common(int i, X86Regs* ctx, uint8_t* base) {
     g_orig[i](ctx, base);
 
     if (kTargets[i].flags & FLAG_TEXT) {
-        char shown[256];
+        char shown[1024];
         FieldString(base, arg1, 0x54, shown, sizeof(shown));
         RepairText(base, arg1, text_id, shown, sizeof(shown));
         Trace("TXT", text_id, shown);

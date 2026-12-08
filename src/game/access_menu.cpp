@@ -11,7 +11,7 @@
 // - Popups (such as "SAVE SETTINGS NOW?" with YES and NO) draw their text without a screen change or a cursor sound.
 #include "game/access.h"
 
-#define MAX_TEXT 200
+#define MAX_TEXT 512
 #define MAX_LABELS 64
 #define MAX_BATCH 64
 
