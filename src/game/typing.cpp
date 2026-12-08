@@ -34,6 +34,7 @@
 #include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "core/speech.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
@@ -55,23 +56,7 @@ std::mutex g_lock;
 std::deque<uint8_t> g_chars;  // characters typed, not yet sent
 std::atomic<kernel::Thread*> g_menus{nullptr};  // the guest thread that opened the keyboard (runs the menus)
 
-void Say(const std::string& text) {
-#ifdef _WIN32
-    using SpeakFn = void (*)(const char*);
-    static SpeakFn fn = [] {
-        wchar_t path[MAX_PATH];
-        DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-        if (!n || n >= MAX_PATH) return SpeakFn(nullptr);
-        std::wstring dll(path, n);
-        dll = dll.substr(0, dll.find_last_of(L"\\/") + 1) + L"version.dll";
-        HMODULE m = GetModuleHandleW(dll.c_str());
-        return m ? reinterpret_cast<SpeakFn>(GetProcAddress(m, "fn2access_Speak")) : SpeakFn(nullptr);
-    }();
-    if (fn && !text.empty()) fn(text.c_str());
-#else
-    (void)text;
-#endif
-}
+void Say(const std::string& text) { speech::Say(text); }
 
 // a character as a screen reader names it when typed
 std::string Spoken(uint8_t c) {

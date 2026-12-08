@@ -4,6 +4,7 @@
 // game has handed to the screen (the two callers of D3DDevice_Swap, 0x218960 and 0x219000), and when the count has not
 // moved for 500 ms it suspends the game thread, walks its stack and logs it, again every second while it lasts, then
 // how long the stall was. Nothing is logged while the game is paused because its window is not in front.
+#ifdef _WIN32  // Win32 stack walking; elsewhere the frames go uncounted
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -185,3 +186,5 @@ X86_FUNC(sub_00219000) {
     fn2::Frame();
     __imp__sub_00219000(ctx, base);
 }
+
+#endif  // _WIN32
