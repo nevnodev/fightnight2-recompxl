@@ -22,6 +22,7 @@
 #include "core/input.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "kernel/memory.h"
 #include "xdk/hle.h"
 
 namespace fn2 {
@@ -29,6 +30,7 @@ std::string Screen();                           // screens.cpp
 void AchievementsEvent(const std::string& name);  // achievements.cpp
 void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
+void TypingEvent(const std::string& name);       // typing.cpp
 }
 
 namespace {
@@ -91,6 +93,19 @@ const PatchV kOptions[] = {
           224)},
 };
 
+// The on-screen keyboard (cafeLib/stdVirKB.apt, file size 27313; typing.cpp) says when it closes: close()'s only Trace
+// (0x3655: PushConst 0x60 "SETTING PNLKEYS TO ORIGINAL Y POS\n", Trace) becomes PushZero, CallNamedFuncPop 0x60, the
+// constant renamed "callGF2"; callGF2 (deprecated, never called; its 224 bytes from 0x323C) becomes
+// callGF("FN2_VKBCLOSE") (constant 0x16, its Trace-only text renamed; 0x136 is "callGF"), then a branch to its end. It
+// says when it opens through display()'s callGF("FE_IsOnline"), the constant renamed FN2_VKBOPEN (the lookup below).
+const PatchV kVirKB[] = {
+    {0x3655, {0xa2, 0x60, 0x26}, {0x59, 0xb0, 0x60}},
+    {0x323c, {0xa2, 0x15, 0x26, 0xa2, 0x16, 0x26},
+     Body({0xa2, 0x16, 0x5a, 0xa3, 0x36, 0x01, 0x3d, 0x17,  // callGF("FN2_VKBCLOSE"), the result dropped
+           0x99, 0x00, 0x00, 0x00, 0xd0, 0x00, 0x00, 0x00},  // to the end
+          224)},
+};
+
 bool ApplyV(uint32_t file, const PatchV* patches, size_t n, const char* what) {
     for (size_t i = 0; i < n; i++)
         for (size_t k = 0; k < patches[i].was.size(); k++)
@@ -137,6 +152,7 @@ void Edit(uint32_t big, uint32_t size) {
     const uint32_t count = BE(big + 8);
     uint32_t e = big + 16;
     uint32_t settings = 0, apt = 0, apt_size = 0, cst = 0, cst_size = 0, opt = 0, opt_size = 0, opt_cst = 0, opt_cst_size = 0;
+    uint32_t vkb = 0, vkb_size = 0, vkb_cst = 0, vkb_cst_size = 0;
     for (uint32_t i = 0; i < count && i < 64; i++) {
         const uint32_t off = BE(e), len = BE(e + 4);
         const std::string name = kernel::ReadCString(e + 8, 64);
@@ -148,6 +164,14 @@ void Edit(uint32_t big, uint32_t size) {
         if (name == "options.apt") opt = big + off, opt_size = len;
         if (name == "options.const") opt_cst = big + off, opt_cst_size = len;
         if (name == "settings.const") settings = big + off;
+        if (name == "stdVirKB.apt") vkb = big + off, vkb_size = len;
+        if (name == "stdVirKB.const") vkb_cst = big + off, vkb_cst_size = len;
+    }
+    if (vkb && vkb_size == 27313 && vkb_cst && ApplyV(vkb, kVirKB, std::size(kVirKB), "the on-screen keyboard")) {
+        ReplaceText(vkb_cst, vkb_cst_size, "SETTING PNLKEYS TO ORIGINAL Y POS\n", "callGF2");
+        ReplaceText(vkb_cst, vkb_cst_size, "callGF2 is deprecated!!!!!!!", "FN2_VKBCLOSE");
+        ReplaceText(vkb_cst, vkb_cst_size, "FE_IsOnline", "FN2_VKBOPEN");
+        LOGR("fn2: the on-screen keyboard takes the PC keyboard");
     }
     if (apt && apt_size == 205613 && cst) {
         if (Apply(apt, kTitleMenu, std::size(kTitleMenu), "the title menu")) {
@@ -202,6 +226,19 @@ X86_FUNC(sub_00260D54) {
         const std::string name = kernel::ReadCString(kernel::R32(key), 64);
         fn2::AchievementsEvent(name);
         if (name == "FN2_PCMODE") fn2::PcPageEnter();
+        if (name == "FN2_VKBOPEN" || name == "FN2_VKBCLOSE") fn2::TypingEvent(name);
+        if (name == "FN2_VKBOPEN") {  // the keyboard's renamed FE_IsOnline: looked up as the game's own
+            static uint32_t own = 0;  // a key (a pointer to the name) and the name
+            if (!own) {
+                own = mem::AllocSystem(16);
+                kernel::W32(own, own + 4);
+                std::memcpy(kernel::HostPtr(own + 4), "FE_IsOnline", 12);
+            }
+            kernel::W32(ctx.esp + 4, own);
+            __imp__sub_00260D54(ctx, base);
+            kernel::W32(ctx.esp + 4, key);
+            return;
+        }
         if (name == "FEA_InitEasoApt" && fn2::Screen() == "MAINMENU") {
             LOGR("fn2: Quit Game (the title menu)");
             app::Quit();

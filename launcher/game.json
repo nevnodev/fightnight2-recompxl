@@ -6,8 +6,8 @@
     "releases": {
         "8edb378c6f3d9f984751c0a58060485bda189c76": "Europe"
     },
-    "repo": "https://github.com/hk21x/fightnight2-recomp.git",
+    "repo": "https://github.com/nevnodev/fightnight2-recompxl.git",
     "branch": "main",
-    "toolchain": "https://raw.githubusercontent.com/hk21x/fightnight2-recomp/main/launcher/toolchain.json",
+    "toolchain": "https://raw.githubusercontent.com/nevnodev/fightnight2-recompxl/main/launcher/toolchain.json",
     "package": "FightNight2-package.zip"
 }

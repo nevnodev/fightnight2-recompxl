@@ -20,6 +20,11 @@ bool skip_intro = false;                                 // the setting (src/gam
 extern bool hide_hud;                                    // src/game/hud.cpp
 extern bool unlock_all;                                  // src/game/unlock.cpp
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+bool TypingMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // src/game/typing.cpp
+// the window's messages: characters for the on-screen keyboard while it is open, then F9 and F11
+bool WindowMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    return TypingMessage(hwnd, msg, wp, lp, result) || HudKey(hwnd, msg, wp, lp, result);
+}
 
 
 // the ring ropes, two ways: most rings draw them in sections of 653 indices by one vertex program (49 alike); the Staples
@@ -138,7 +143,7 @@ const app::GameInfo app::kGame = {
     .init = fn2::Init,                    // after the settings load, before the window and boot
     .loaded = nullptr,                    // image in memory, before its entry point runs
     .window = nullptr,                    // the game window is up
-    .message = fn2::HudKey,               // F9: hide_hud
+    .message = fn2::WindowMessage,        // typing on the on-screen keyboard; F9: hide_hud
     .ui = nullptr,                        // ImGui drawing each frame
     .pad = fn2::TestPad,                  // FN2_PAD_FILE (tests): controller 1 held from a file
     .rumble = nullptr,                    // changes a rumble before it is set
