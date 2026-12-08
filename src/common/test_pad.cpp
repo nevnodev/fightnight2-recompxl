@@ -20,6 +20,7 @@ extern bool hide_hud;  // hud.cpp
 void MenuMouse(input::Pad& pad);  // menu_mouse.cpp
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
+void TypingPad(input::Pad& pad);      // src/game/typing.cpp
 
 namespace {
 void FilePad(input::Pad& pad);
@@ -30,6 +31,7 @@ void TestPad(int port, input::Pad& pad) {
     MenuMouse(pad);
     FilePad(pad);
     PcSettingsKey(pad);
+    TypingPad(pad);
 }
 
 namespace {
