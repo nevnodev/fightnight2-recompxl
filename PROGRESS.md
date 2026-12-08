@@ -19,6 +19,15 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - macOS: the game drawn with Vulkan (sdk gpu/vulkan.cpp, KosmicKrisp)
+A Vulkan renderer for the SDL host, d3d11.cpp's console path ported function for function with d3d_common shared
+unchanged (type-only D3D12/DXGI headers off Windows). Shaders: the generated HLSL through the Vulkan SDK's DXC to
+SPIR-V; all 22 shaders a fight uses compile. On the M1 Max with KosmicKrisp (Vulkan 1.4): the EA Sports movie, the
+title, Select Venue and a fight at the Staples Center draw correctly at 16:9, 50 frames a second in play
+(`FN2_PAD_FILE` fed from scripts/pad/fight.txt shifted 20 s later, `XBE_VK_SNAP` frames). Running it needs the Vulkan
+SDK's environment for now (`source ~/VulkanSDK/<version>/setup-env.sh`). Missing: MSAA, SMAA, the settings window,
+point draws, visibility counts. Next: an .app bundle carrying the Vulkan loader, KosmicKrisp, MoltenVK and DXC.
+
 ### 2026-12-08 - macOS: an SDL window with sound and controllers (sdk runtime/platform/sdl)
 The macOS build is now a windowed app (XBE_SDL_HOST, on by default on macOS): an SDL window and event loop, sound
 through an SDL audio stream (Core Audio), controllers through core/input.cpp's SDL code, the keyboard by the same
