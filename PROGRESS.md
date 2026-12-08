@@ -19,6 +19,13 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-08 - macOS: an SDL window with sound and controllers (sdk runtime/platform/sdl)
+The macOS build is now a windowed app (XBE_SDL_HOST, on by default on macOS): an SDL window and event loop, sound
+through an SDL audio stream (Core Audio), controllers through core/input.cpp's SDL code, the keyboard by the same
+Windows virtual keys as settings.toml has (a small Win32 name layer in platform/sdl, so Windows' files are unchanged).
+Release build, the disc image on the command line: boots, the sound on the Mac's output device, the EA Sports logo and
+the 36 s intro movie play through. The window is black: the GPU is still the null renderer. Next: the Vulkan backend.
+
 ### 2026-12-08 - macOS: a universal CMake build (presets mac-release, mac-debug)
 `cmake --preset mac-release && cmake --build --preset mac-release --target FightNight2` on the M1 Max: zydis, toml++,
 ImGui and SDL3 fetched, xbe_recomp built, the xbe recompiled (output byte for byte the Windows copy's generated/game),
