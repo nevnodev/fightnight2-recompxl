@@ -115,7 +115,11 @@ bool On() { return g_on.load(std::memory_order_relaxed); }
 void Init() {
     const std::string& want = app::Get().screen_reader;
 #ifdef _WIN32
-    const bool on = want == "on";
+    // the add-on's version.dll reads the same menus: with it loaded the built-in reader stays out (two readers, one
+    // log file)
+    const bool addon = speech::Active();
+    const bool on = want == "on" && !addon;
+    if (want == "on" && addon) LOGR("fn2: screen reader left to the fn2-access add-on (version.dll)");
 #else
     const bool on = want == "on" || (want == "auto" && speech::Active());
 #endif
