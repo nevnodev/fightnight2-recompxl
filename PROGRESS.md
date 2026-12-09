@@ -19,6 +19,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-09 - Screen reader: the fight store, the pause menu's Select Controller, popup CANCEL
+- Fight store item lists (src/game/access_menu.cpp StoreText): each list (and each LT/RT tab) opens with
+  FEA_SetStoreType?type=X, then its header, then "FeInitScreen?type=" (a wrong name, the list's own), then every row as
+  a name $N and its price or state, then the highlighted row's description $N+1. A move redraws the row left and the row
+  reached, then the description, so the description names the row. Before: every text read when a list opened, a move
+  said the row left, the description never. Now the list opens with "BASIC TRUNKS. Bank $13,350. HORNET I, EQUIPPED.
+  PROFESSIONAL STOCK ..." and each move says the row reached, its price or state and its description. Tried on trunks
+  (both tabs), shoes, gear, signature punches, tattoos, scrolling past the seventh row and the purchase popup.
+- Select Controller in the pause menu (src/game/access_hooks.cpp): the four "CONFIG: n" texts never change or move;
+  the screen object (their parent, at +0x30) keeps player k's text at +0x120+4k and the pad's side at +0xF0+4k
+  (-1 not playing, 0 blue, 1 red), found by dumping it between left and right presses. It now says "Player 1, red
+  corner, CONFIG: 1", "Player 1, not playing", "Player 1, blue corner, CONFIG: 1".
+- From the retired fn2-access add-on (2022f94): a popup's CANCEL ($6) is read as a button, not skipped as a hint
+  (Profile manager's popup now says CANCEL).
+- Seen once: a description garbled at its start ("?6?ESSIONAL STOCK ...") as the text hook received it, after closing
+  the purchase popup; the game's own buffer, not the reader's.
+- Next: NevEd tries it (the built-in reader runs only without the add-on's version.dll beside the game).
+
 ### 2026-12-08 - Faster saves, the boot freeze gone, a frame stall watchdog
 - Saves took about 4 s though the files are written at once. Two Xbox minimums (src/game/save_text.cpp): the storage
   worker (queue object from 0x198B41, thread 0x198698) holds every result for [0x391F38] = 3 s (x1000 at 0x19AEF4),

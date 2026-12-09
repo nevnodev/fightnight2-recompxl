@@ -717,6 +717,94 @@ static void KeyboardField(const char* text, char* say, int cap) {
     Copy(g_kb_field, cur);
 }
 
+// ---- the fight store's item lists (trunks, shoes, gear, signature punches, tattoos): "FEA_SetStoreType?type=X"
+// opens one (and each of its tabs), its header is drawn, then "FeInitScreen?type=" (its own name for the list), then
+// every row as a name ($N) and its price or state (FREE, EQUIPPED, LOCKED, "$$2,000"), then the highlighted row again
+// with its description, $N+1. A move redraws the row left and the row reached, then the description of the one
+// reached, so the description says which row is highlighted ----
+#define MAX_STORE 64
+static int g_store;          // an item list is open
+static int g_store_listing;  // its rows are being drawn (the header came before)
+static int g_store_open;     // the next description is the list's first announcement
+static int g_store_last;     // the row whose price or state is drawn next, or -1
+static int g_store_n;
+static int g_store_id[MAX_STORE];
+static char g_store_name[MAX_STORE][MAX_TEXT], g_store_state[MAX_STORE][64];
+static char g_store_header[MAX_TEXT], g_store_bank[64], g_store_said[MAX_TEXT * 3];
+static ULONGLONG g_store_said_at;
+
+static void StoreReset(int open) {
+    g_store = open;
+    g_store_listing = 0;
+    g_store_open = open;
+    g_store_last = -1;
+    g_store_n = 0;
+    g_store_header[0] = 0;
+}
+
+static int StoreRow(int id) {
+    for (int i = 0; i < g_store_n; i++)
+        if (g_store_id[i] == id) return i;
+    return -1;
+}
+
+static int ParseInt(const char* s);
+
+// a text drawn while an item list is open: 1 when it was the list's (said into say when it tells the highlighted row)
+static int StoreText(const char* id, const char* text, char* say, int cap) {
+    if (IsHintId(id) || g_popup_open || g_popup) return 0;  // a purchase popup over the list reads as any popup
+    if (StartsWith(id, "$10001")) {  // "BANK :   $13,350"
+        const char* p = text;
+        while (*p && *p != ':') p++;
+        if (*p) p++;
+        while (*p == ' ') p++;
+        wsprintfA(g_store_bank, "Bank %s", p);
+        return 1;
+    }
+    int num = PlainId(id) ? ParseInt(id + 1) : -1;
+    if (num >= 10000 && num < 10010) return 1;  // FIGHT STORE and the store's own menu
+    if (!g_store_listing) {
+        if (num >= 0) Copy(g_store_header, text);
+        return 1;
+    }
+    if (num >= 0) {
+        int row = StoreRow(num - 1);
+        if (row < 0) {
+            row = StoreRow(num);
+            if (row < 0 && g_store_n < MAX_STORE) row = g_store_n++;
+            if (row >= 0) {
+                g_store_id[row] = num;
+                Copy(g_store_name[row], text);
+                g_store_state[row][0] = 0;
+            }
+            g_store_last = row;
+            return 1;
+        }
+        // the highlighted row's description
+        g_store_last = -1;
+        char line[MAX_TEXT * 3];
+        line[0] = 0;
+        if (g_store_open) {
+            if (g_store_header[0]) Append(line, sizeof line, "", g_store_header);
+            if (g_store_bank[0]) Append(line, sizeof line, ". ", g_store_bank);
+            if (line[0]) Append(line, sizeof line, ". ", "");
+        }
+        g_store_open = 0;
+        Append(line, sizeof line, "", g_store_name[row]);
+        if (g_store_state[row][0]) Append(line, sizeof line, ", ", g_store_state[row]);
+        if (lstrcmpA(text, g_store_name[row])) Append(line, sizeof line, ". ", text);  // NO CHEST TATTOO. says it twice
+        ULONGLONG now = GetTickCount64();
+        if (lstrcmpA(line, g_store_said) || now - g_store_said_at > 600) lstrcpynA(say, line, cap);
+        lstrcpynA(g_store_said, line, sizeof g_store_said);
+        g_store_said_at = now;
+        return 1;
+    }
+    // a row's price or state, drawn just after its name; anything else (the music player's song) is not the list's
+    if (g_store_last >= 0) lstrcpynA(g_store_state[g_store_last], text, sizeof g_store_state[0]);
+    g_store_last = -1;
+    return 1;
+}
+
 // a command a menu script sent to the game, such as "FeInitScreen?screen_id=MAINMENU" or "PlayFeSfx?id=updown"
 void MenuOnCommand(const char* cmd) {
     if (StartsWith(cmd, "FE_InvokeHelp")) {
@@ -768,6 +856,12 @@ void MenuOnCommand(const char* cmd) {
         g_corner_dir = 0;
         g_corner_cfg = 0;
         g_corner_config[0] = 0;
+        StoreReset(0);
+    } else if (StartsWith(cmd, "FEA_SetStoreType?type=")) {
+        StoreReset(lstrcmpA(cmd + 22, "FIGHTSTORE") != 0);
+        if (g_store) g_batch = BATCH_NONE;
+    } else if (g_store && StartsWith(cmd, "FeInitScreen?type=")) {
+        g_store_listing = 1;
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=helpin")) {
         StartBatch(BATCH_LOOSE, 1500, say, sizeof(say));
         g_popup_open = 1;
@@ -871,6 +965,15 @@ void MenuOnText(const char* id, const char* text_in) {
         if (say_kb[0] && (deleted || GetTickCount64() - g_ext_speak_at > 600)) Speak(say_kb);
         return;
     }
+    if (g_store && !digits && text[0]) {
+        char say_store[MAX_TEXT * 3];
+        say_store[0] = 0;
+        int mine = StoreText(id, text, say_store, sizeof say_store);
+        LeaveCriticalSection(&g_lock);
+        if (say_store[0]) Speak(say_store);
+        if (mine) return;
+        EnterCriticalSection(&g_lock);
+    }
     LeaveCriticalSection(&g_lock);
     // create champ ratings: a change redraws the points left (the rating itself is a bar)
     if (digits && g_batch == BATCH_CHANGE && !lstrcmpA(g_screen_id, "CREATEBOXERRATINGS") && lstrcmpA(text, "37") &&
@@ -883,7 +986,9 @@ void MenuOnText(const char* id, const char* text_in) {
         LeaveCriticalSection(&g_lock);
         return;
     }
-    if (IsHintId(id) || !text[0] || digits) return;
+    // a popup's CANCEL ($6) is one of its buttons, not the hint along the bottom (Profile manager's load popup)
+    int popup_button = (g_popup_open || g_popup) && !lstrcmpA(id, "$6");
+    if ((IsHintId(id) && !popup_button) || !text[0] || digits) return;
     // the corner pad's "CONFIG" label, drawn on many screens (My Gym, loading) without a number: not an item
     if (picker != PICK_CORNER && !lstrcmpA(id, "$814")) return;
     // values without a string ID (a typed name, "177 cm") count on create champ's description screens

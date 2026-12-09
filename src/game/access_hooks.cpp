@@ -448,14 +448,27 @@ static int StartsWithA(const char* s, const char* p) {
     return 1;
 }
 
-// the pause menu's select controller screen: one "CONFIG: n" text per player, all set again on every change.
-// Built in player order; GetString 251 (SELECT CONTROLLER) comes after the four are built
+// the pause menu's select controller screen: one "CONFIG: n" text per player, all set again on every change. The
+// texts don't move; the screen object (the texts' parent, at +0x30) keeps player k's text at +0x120+4k and the side
+// its pad sits on at +0xF0+4k: -1 not playing (middle), 0 blue corner (left), 1 red corner (right). Built in player
+// order; GetString 251 (SELECT CONTROLLER) comes after the four are built
 static uint32_t g_selctl_obj[4];
 static char g_selctl_text[4][24];
+static int g_selctl_side[4];
 static int g_selctl_n, g_selctl_open;
 
-static void SelectControllerText(uint32_t obj, const char* text) {
-    char say[96];
+static void SelectControllerSay(char* say, int k, int side, const char* text) {
+    static const char* kSide[3] = {"not playing", "blue corner", "red corner"};
+    if (side < -1 || side > 1) {  // the side unknown: the config text alone, as before
+        wsprintfA(say + lstrlenA(say), "Player %d, %s", k + 1, text);
+        return;
+    }
+    wsprintfA(say + lstrlenA(say), "Player %d, %s", k + 1, kSide[side + 1]);
+    if (side >= 0 && text[0]) wsprintfA(say + lstrlenA(say), ", %s", text);
+}
+
+static void SelectControllerText(uint8_t* base, uint32_t obj, const char* text) {
+    char say[128];
     say[0] = 0;
     int k = 0;
     while (k < g_selctl_n && g_selctl_obj[k] != obj) k++;
@@ -463,15 +476,27 @@ static void SelectControllerText(uint32_t obj, const char* text) {
         if (g_selctl_n == 4) g_selctl_n = 0, k = 0;  // a new screen
         g_selctl_obj[k] = obj;
         g_selctl_text[k][0] = 0;
+        g_selctl_side[k] = -2;
         g_selctl_n++;
     }
+    // the pad's side, read from the screen object when its layout is the one expected
+    int side = -2;
+    uint32_t par = 0, mine = 0, v = 0;
+    if (Rd32(base, obj + 0x30, &par) && par)
+        for (int p = 0; p < 4; p++)
+            if (Rd32(base, par + 0x120 + 4 * p, &mine) && mine == obj && Rd32(base, par + 0xF0 + 4 * p, &v) &&
+                (int)v >= -1 && (int)v <= 1)
+                side = (int)v;
     if (g_selctl_open && k == 0) {
         g_selctl_open = 0;
-        wsprintfA(say, "Select controller. Player 1, %s", text);
-    } else if (g_selctl_text[k][0] && lstrcmpA(g_selctl_text[k], text)) {
-        if (k) wsprintfA(say, "Player %d, %s", k + 1, text);
-        else lstrcpynA(say, text, sizeof say);
+        lstrcpynA(say, "Select controller. ", sizeof say);
+        SelectControllerSay(say, k, side, text);
+    } else if (g_selctl_text[k][0] &&
+               ((g_selctl_side[k] != side && g_selctl_side[k] != -2) || lstrcmpA(g_selctl_text[k], text))) {
+        // (a side first read once the screen is linked up, just after it is built, is not a move)
+        SelectControllerSay(say, k, side, text);
     }
+    g_selctl_side[k] = side;
     lstrcpynA(g_selctl_text[k], text, sizeof g_selctl_text[0]);
     if (say[0]) Speak(say);
 }
@@ -591,7 +616,9 @@ static void Game(int i, X86Regs* ctx, uint8_t* base) {
     }
     if (flags & FLAG_SETTEXT) {
         GuestWide(base, a1, text, sizeof(text));
-        if (!g_ctor_depth && StartsWithA(text, "CONFIG:")) SelectControllerText(this_, text);
+        if (!g_ctor_depth && StartsWithA(text, "CONFIG:")) {
+            SelectControllerText(base, this_, text);
+        }
         EnterCriticalSection(&g_game_lock);
         int in_ctor = g_ctor_depth > 0;
         if (in_ctor && !g_ctor_text[0]) lstrcpynA(g_ctor_text, text, 128);
