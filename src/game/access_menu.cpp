@@ -545,7 +545,8 @@ static void FinishPicker(char* say, int cap) {
     for (int i = 0; i < g_items_n; i++)
         if (!InPrev(g_items[i]) && !SeenBefore(i)) Append(say, cap, ". ", g_items[i]);
     // nothing new after up/down: another row with the same content, so read what was redrawn
-    if (!say[0] && g_batch == BATCH_MOVE)
+    // or a boxer named like the one on the other side (only its name is redrawn, and that name is not new)
+    if (!say[0] && (g_batch == BATCH_MOVE || (g_batch == BATCH_CHANGE && g_pick_key >= 0 && !KeyText(g_pick_key))))
         for (int i = 0; i < g_items_n; i++)
             if (!SeenBefore(i)) Append(say, cap, ". ", g_items[i]);
     if (g_pick_key >= 0 && g_batch == BATCH_CHANGE) {

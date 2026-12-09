@@ -19,6 +19,26 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-09 - Screen reader: cutman damage, the post-fight tables, boxer select
+- Cutman (src/game/access_sound.cpp): every area read "fine" because the damage was read through the pad object's
+  +0x08, which is a float (1.0), not the boxer. The corner check at 0x38150 runs on the object that owns the pad object
+  (its +0x4C) and reads the boxer through that one's +0x08; it is now hooked to remember that object (CornerOwner, with
+  pad - 0xD0 as the fallback before it has run). A first logging attempt without pointer checks crashed the game at
+  the corner (read at guest 3F800284). Heard in a hard hits fight: "Corner. Swelling right cheek, down left. Swelling
+  left cheek, down right ...", "Swelling tool", "right cheek, swelling", "left eye, swelling".
+- Post-fight tables (src/game/access_hooks.cpp): cells are kept by widget and read once a burst ends. Fight totals:
+  "Fight Totals. Landed of thrown. Total punches: Hopkins 192 of 299, 64%; Wright 97 of 178, 54%. ... Knockdowns:
+  Hopkins 6, Wright 1", checked against a screenshot. Judges' scores: "Judge 1: Hopkins 10, Wright 8. Round 1, 10 to 8".
+  Hard hits' knockdowns table (ROUND row, no JUDGE label, title KNOCKDOWNS after it) was silent; it is now read as
+  "Knockdowns. Hopkins 6, Wright 1. Round 1, 0 to 1 ..." (built, not yet heard) and gives the totals their names.
+- Select Controller: no more "Player 2/3/4, not playing" when it opens (changes are read only after the first round
+  of texts); heard "Select controller. Player 1, not playing", then "Player 1, red corner, CONFIG: 1".
+- Boxer select (src/game/access_menu.cpp): picking the boxer named like the other side's (Ronald Wright against
+  Wright) redraws only that name, which was already on screen, so nothing was read. A left/right with a new boxer
+  number and nothing new now reads what was redrawn. Heard "RONALD WRIGHT" between Hopkins and Taylor.
+- Not done: Training options says the row left on a move ("FOCUS TRAINING, QUICK TRAINING WILL ...").
+- Next: hear the knockdowns table and judges' scores in a game; Training options.
+
 ### 2026-12-09 - Screen reader: the fight store, the pause menu's Select Controller, popup CANCEL
 - Fight store item lists (src/game/access_menu.cpp StoreText): each list (and each LT/RT tab) opens with
   FEA_SetStoreType?type=X, then its header, then "FeInitScreen?type=" (a wrong name, the list's own), then every row as

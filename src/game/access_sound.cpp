@@ -167,7 +167,7 @@ void TrainingScore(char* out, int cap) {
 //   area, 2 area chosen, 3/4 treating with the right stick, 5 a treatment ended), +0x198/+0x194 tool (0 swelling, A;
 //   1 cut, B), +0x13C the area the left stick points at and +0x138 the chosen one (0 none; 1 down left, 2 down right,
 //   3 up right, 4 up left; from 0x36F90).
-// The boxer's damage is a float array at [[obj+8]+0x284]+0x2C, indexed like the face morph names at 0x350F60. The
+// The boxer's damage is a float array at [[owner+8]+0x284]+0x2C (owner: CornerOwner), indexed like the face morph names at 0x350F60. The
 // check at 0x38150 pairs areas 0-3 with cuts 8, 4, 2, 6 (eye cuts, over 50 still needs work) and swellings 0x24,
 // 0x23, 0x21, 0x22 (right jaw, left jaw, left eye, right eye; 0.1 or more still needs work). Area n here is taken to
 // be the game's area n+1 (unverified): seen from the cutman, so the boxer's left is to the right.
@@ -185,9 +185,20 @@ static const struct {
 
 static int GuestOk(const uint8_t* p, int n) { return !IsBadReadPtr(p, n); }
 
+static uint32_t g_check_obj;
+// the corner object that owns pad object o: the one 0x38150 last ran on, or (before it has) the one 0xD0 before o,
+// as long as its +0x4C points back at o. The pad object's own +0x08 is not the boxer (a float, 1.0)
+static uint32_t CornerOwner(uint8_t* base, uint32_t o) {
+    uint32_t c[2] = {g_check_obj, o - 0xD0};
+    for (int i = 0; i < 2; i++)
+        if (c[i] && GuestOk(base + c[i] + 0x4C, 4) && *(uint32_t*)(base + c[i] + 0x4C) == o) return c[i];
+    return 0;
+}
+
 static int AreaDamage(uint8_t* base, uint32_t o, int area, float* cut, float* swell) {
     *cut = *swell = 0;
-    if (area < 1 || area > 4 || !GuestOk(base + o + 8, 4)) return 0;
+    o = CornerOwner(base, o);
+    if (area < 1 || area > 4 || !o || !GuestOk(base + o + 8, 4)) return 0;
     uint32_t b = *(uint32_t*)(base + o + 8);
     if (!b || !GuestOk(base + b + 0x284, 4)) return 0;
     uint32_t dmg = *(uint32_t*)(base + b + 0x284);
@@ -396,12 +407,21 @@ static void FormatDetour(X86Regs* ctx, uint8_t* base) {
     }
 }
 
+// 0x38150, the corner's "is the boxer patched up" check, runs on the corner object that owns the pad object
+// (its +0x4C) and reads the boxer's damage through its +0x08; kept for CornerOwner
+static GuestFn g_check_orig;
+static void CornerCheckDetour(X86Regs* ctx, uint8_t* base) {
+    g_check_obj = ctx->ecx;
+    g_check_orig(ctx, base);
+}
+
 // the hooks: X86_FUNC overrides of the guest functions the add-on detoured (access.h ACCESS_HOOK)
 ACCESS_HOOK(0001A5B0, DummyLightDetour)  // DummyLight
 ACCESS_HOOK(00169CE0, PlayDetour)  // PlaySound3D
 ACCESS_HOOK(00187530, Play2Detour)  // PlaySound
 ACCESS_HOOK(00198450, FormatDetour)  // FormatText
 ACCESS_HOOK(00036980, CornerPadDetour)  // CornerPad
+ACCESS_HOOK(00038150, CornerCheckDetour)  // CornerCheck
 
 void SoundToneInit(void) {
     g_light_orig = Orig_0001A5B0;
@@ -409,6 +429,7 @@ void SoundToneInit(void) {
     g_play2_orig = Orig_00187530;
     g_fmt_orig = Orig_00198450;
     g_corner_orig = Orig_00036980;
+    g_check_orig = Orig_00038150;
     MakeTone(&g_tone_head, 1047, 1, 0);    // C6
     MakeTone(&g_tone_body, 523, 1, 0);     // C5
     MakeTone(&g_tone_rest, 262, 0.6f, 0);  // C4, softer: the light went out

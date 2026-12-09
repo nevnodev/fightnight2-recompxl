@@ -400,46 +400,159 @@ static uint32_t g_pend_item;
 static int g_valset_depth;
 static ULONGLONG g_post_until;  // a post-fight table is being built: its cells are read until then
 
-// the fight totals table: its numbers arrive in one burst after each page is built or flipped. They are kept and
-// read as rows once the burst ends (see PostFlush, called from the cell setters and the menu tick)
-#define MAX_CELLS 96
-static char g_cells[MAX_CELLS][24];
-static int g_cells_n;
-static ULONGLONG g_cells_at;  // read the burst at this time unless more numbers arrive
+// the post-fight tables (judges' scores, fight totals): every cell is a text widget, labels set through the text
+// setter (CELL) and numbers and names through the printf-style one (CELLF). A table is built cell by cell in screen
+// order, then its numbers are set again in one burst. Cells are kept by widget in build order, and the table is read
+// once a burst ends (PostTick, from the menu tick)
+#define MAX_CELLS 200
+static uint32_t g_cell_obj[MAX_CELLS];
+static char g_cells[MAX_CELLS][32];
+static char g_cell_label[MAX_CELLS];
+static int g_cells_n, g_cells_new;
+static ULONGLONG g_cells_at;  // read the burst at this time unless more cells arrive
+static char g_judge_names[2][32];  // the boxers as the judges' table names them, for the totals table's two columns
 static SRWLOCK g_cell_lock;
-static void PostCell(const char* t) {
+static int StartsWithA(const char* s, const char* p);
+static void PostCell(uint32_t obj, const char* t, int label) {
     AcquireSRWLockExclusive(&g_cell_lock);
-    if (g_cells_n < MAX_CELLS) lstrcpynA(g_cells[g_cells_n++], t, 24);
+    // a table being built from its first cell starts over (a page flip only sets cells already kept)
+    if (label && (StartsWithA(t, "JUDGE # 1") || !lstrcmpA(t, "THROWN") || !lstrcmpA(t, "ROUND")) &&
+        GetTickCount64() >= g_cells_at)
+        g_cells_n = 0;
+    int i = 0;
+    while (i < g_cells_n && g_cell_obj[i] != obj) i++;
+    if (i == g_cells_n && g_cells_n < MAX_CELLS) g_cells_n++;
+    if (i < g_cells_n) {
+        g_cell_obj[i] = obj;
+        lstrcpynA(g_cells[i], t, sizeof g_cells[0]);
+        g_cell_label[i] = (char)label;
+    }
+    g_cells_new = 1;
     g_cells_at = GetTickCount64() + 250;
     ReleaseSRWLockExclusive(&g_cell_lock);
 }
-static const char* kTotalsRows[12] = {"total", "jab", "cross", "left hook", "right hook", "left upper", "right upper",
-                                      "head", "body", "haymaker", "counter", "knockdowns"};
-// once a burst ends: the numbers grouped per row when they divide evenly into the 12 rows, else in order
+
+static void SayAdd(char* say, int cap, const char* sep, const char* t) {
+    int n = lstrlenA(say);
+    if (n && n < cap - 1) lstrcpynA(say + n, sep, cap - n);
+    n = lstrlenA(say);
+    if (n < cap - 1) lstrcpynA(say + n, t, cap - n);
+}
+
+// "HOPKINS" -> "Hopkins"
+static void NameCase(const char* t, char* out, int cap) {
+    int n = 0, word = 1;
+    for (; t[n] && n < cap - 1; n++) {
+        char c = t[n];
+        out[n] = word ? c : (c >= 'A' && c <= 'Z' ? (char)(c + 32) : c);
+        word = c == ' ' || c == '-' || c == '.';
+    }
+    out[n] = 0;
+}
+
+// judges' scores: per judge "JUDGE # n", "ROUND", the round numbers, "TOT", then per boxer its name, a score per
+// round ("--" not fought) and its total. Read as "Judge 1: Hopkins 10, Wright 8. Round 1, 10 to 8." Hard hits'
+// knockdowns table is the same without the judge: "Hopkins 6, Wright 1. Round 1, 0 to 1."
+static void SayJudges(char* say, int cap) {
+    for (int j = 0; j < g_cells_n; j++) {
+        if (!g_cell_label[j] || lstrcmpA(g_cells[j], "ROUND")) continue;
+        int i = j - 1;
+        while (i >= 0 && !g_cell_label[i]) i--;
+        int judge = i >= 0 && StartsWithA(g_cells[i], "JUDGE # ");
+        int r0 = j + 1, rounds = 0;
+        while (r0 + rounds < g_cells_n && !g_cell_label[r0 + rounds]) rounds++;
+        int b0 = r0 + rounds + 1;  // after "TOT"
+        if (!rounds || b0 + 2 * (rounds + 2) > g_cells_n) continue;
+        char t[64], name[2][32];
+        if (judge) {
+            wsprintfA(t, "Judge %s", g_cells[i] + 8);
+            SayAdd(say, cap, ". ", t);
+        }
+        for (int b = 0; b < 2; b++) {
+            int row = b0 + b * (rounds + 2);
+            NameCase(g_cells[row], name[b], sizeof name[b]);
+            lstrcpynA(g_judge_names[b], name[b], sizeof g_judge_names[b]);
+            wsprintfA(t, "%s %s", name[b], g_cells[row + rounds + 1]);
+            SayAdd(say, cap, b ? ", " : judge ? ": " : ". ", t);
+        }
+        for (int r = 0; r < rounds; r++) {
+            const char* a = g_cells[b0 + 1 + r];
+            const char* c = g_cells[b0 + rounds + 2 + 1 + r];
+            if (!lstrcmpA(a, "--") && !lstrcmpA(c, "--")) continue;
+            wsprintfA(t, "Round %s, %s to %s", g_cells[r0 + r], a, c);
+            SayAdd(say, cap, ". ", t);
+        }
+        j = b0 + 2 * (rounds + 2) - 1;
+    }
+}
+
+// fight totals: per row a label and three numbers (thrown, landed, percent) for the left boxer, then the same label
+// and three for the right one; knockdowns: both labels, then one number each. Read row by row with both boxers
+static void SayTotals(char* say, int cap) {
+    static const struct {
+        const char* label;
+        const char* name;
+    } kRows[] = {{"TOTAL", "Total punches"}, {"JAB", "Jab"}, {"CROSS", "Cross"}, {"L. HOOK", "Left hook"},
+                 {"R. HOOK", "Right hook"}, {"L. UPPER", "Left uppercut"}, {"R. UPPER", "Right uppercut"},
+                 {"HEAD", "Head"}, {"BODY", "Body"}, {"HAYMAKER", "Haymaker"}, {"COUNTER", "Counter"},
+                 {"KNOCKDOWNS", "Knockdowns"}};
+    const char* who[2] = {g_judge_names[0][0] ? g_judge_names[0] : "Left", g_judge_names[1][0] ? g_judge_names[1] : "Right"};
+    int said_key = 0;
+    for (int k = 0; k < (int)(sizeof kRows / sizeof kRows[0]); k++) {
+        int at[2] = {-1, -1}, n = 0;
+        for (int i = 0; i < g_cells_n && n < 2; i++)
+            if (g_cell_label[i] && !lstrcmpA(g_cells[i], kRows[k].label)) at[n++] = i;
+        if (n < 2) continue;
+        char t[160];
+        if (k == 11) {  // knockdowns: both labels, then a number each
+            if (at[1] + 2 >= g_cells_n) continue;
+            wsprintfA(t, "%s: %s %s, %s %s", kRows[k].name, who[0], g_cells[at[1] + 1], who[1], g_cells[at[1] + 2]);
+            SayAdd(say, cap, ". ", t);
+            continue;
+        }
+        if (at[0] + 3 >= g_cells_n || at[1] + 3 >= g_cells_n) continue;
+        const char* l = g_cells[at[0] + 1];
+        wsprintfA(t, "%s: %s %s of %s, %s; %s %s of %s, %s", kRows[k].name, who[0], g_cells[at[0] + 2], l,
+                  g_cells[at[0] + 3], who[1], g_cells[at[1] + 2], g_cells[at[1] + 1], g_cells[at[1] + 3]);
+        if (!said_key) {
+            SayAdd(say, cap, ". ", "Landed of thrown");
+            said_key = 1;
+        }
+        SayAdd(say, cap, ". ", t);
+    }
+}
+
+// once a burst ends: the table read whole, with its title
 void PostTick(void) {
     AcquireSRWLockExclusive(&g_cell_lock);
-    if (!g_cells_n || GetTickCount64() < g_cells_at) {
+    if (!g_cells_new || GetTickCount64() < g_cells_at) {
         ReleaseSRWLockExclusive(&g_cell_lock);
         return;
     }
-    char say[1500];
+    g_cells_new = 0;
+    char say[3000];
     say[0] = 0;
-    int per = g_cells_n % 12 == 0 ? g_cells_n / 12 : 0;
-    for (int r = 0, c = 0; c < g_cells_n && lstrlenA(say) < (int)sizeof(say) - 64; r++) {
-        int len = lstrlenA(say);
-        if (per) {
-            wsprintfA(say + len, "%s%s:", len ? ". " : "", kTotalsRows[r]);
-            for (int k = 0; k < per; k++, c++) {
-                len = lstrlenA(say);
-                wsprintfA(say + len, " %s%s", g_cells[c], k + 1 < per ? "," : "");
-            }
-        } else {
-            wsprintfA(say + len, "%s%s", len ? ", " : "", g_cells[c++]);
-        }
+    int judges = 0, totals = 0;
+    const char* title = 0;
+    for (int i = 0; i < g_cells_n; i++) {
+        if (!g_cell_label[i]) continue;
+        if (!lstrcmpA(g_cells[i], "ROUND")) judges = 1;
+        if (!lstrcmpA(g_cells[i], "THROWN")) totals = 1;
+        if (!lstrcmpA(g_cells[i], "JUDGES' SCORES") || !lstrcmpA(g_cells[i], "FIGHT TOTALS") || StartsWithA(g_cells[i], "ROUND "))
+            title = g_cells[i];
     }
-    g_cells_n = 0;
+    if (!title && judges && !totals)  // hard hits: the knockdowns table, its title after it
+        for (int i = 0; i < g_cells_n; i++)
+            if (g_cell_label[i] && !lstrcmpA(g_cells[i], "KNOCKDOWNS")) title = g_cells[i];
+    if (title) {
+        char t[64];
+        NameCase(title, t, sizeof t);
+        SayAdd(say, sizeof say, "", t);
+    }
+    if (totals) SayTotals(say, sizeof say);
+    else if (judges) SayJudges(say, sizeof say);
     ReleaseSRWLockExclusive(&g_cell_lock);
-    MenuOnGameItem(say);
+    if (say[0]) MenuOnGameItem(say);
 }
 
 static int StartsWithA(const char* s, const char* p) {
@@ -456,6 +569,7 @@ static uint32_t g_selctl_obj[4];
 static char g_selctl_text[4][24];
 static int g_selctl_side[4];
 static int g_selctl_n, g_selctl_open;
+static int g_selctl_live;  // announced: from here a pad that moves is said (the build sets the sides at random)
 
 static void SelectControllerSay(char* say, int k, int side, const char* text) {
     static const char* kSide[3] = {"not playing", "blue corner", "red corner"};
@@ -489,15 +603,15 @@ static void SelectControllerText(uint8_t* base, uint32_t obj, const char* text) 
                 side = (int)v;
     if (g_selctl_open && k == 0) {
         g_selctl_open = 0;
+        g_selctl_live = -1;  // live once this round of the four texts is through
         lstrcpynA(say, "Select controller. ", sizeof say);
         SelectControllerSay(say, k, side, text);
-    } else if (g_selctl_text[k][0] &&
-               ((g_selctl_side[k] != side && g_selctl_side[k] != -2) || lstrcmpA(g_selctl_text[k], text))) {
-        // (a side first read once the screen is linked up, just after it is built, is not a move)
+    } else if (g_selctl_live == 1 && g_selctl_text[k][0] && (g_selctl_side[k] != side || lstrcmpA(g_selctl_text[k], text))) {
         SelectControllerSay(say, k, side, text);
     }
     g_selctl_side[k] = side;
     lstrcpynA(g_selctl_text[k], text, sizeof g_selctl_text[0]);
+    if (g_selctl_live == -1 && k == g_selctl_n - 1) g_selctl_live = 1;
     if (say[0]) Speak(say);
 }
 // a menu built while another menu handles a button (the towel popup) gets its default row from its owner afterwards,
@@ -683,7 +797,7 @@ static void Game(int i, X86Regs* ctx, uint8_t* base) {
             t[n] = 0;
             wsprintfA(line, "CELLF %08X \"%s\"", a1, t);
             GameLine(i, line);
-            PostCell(t);
+            PostCell(a1, t, 0);
         }
         g_orig[i](ctx, base);
         return;
@@ -699,10 +813,7 @@ static void Game(int i, X86Regs* ctx, uint8_t* base) {
             if (t[0]) {
                 wsprintfA(line, "CELL %08X \"%s\"", a1, t);
                 GameLine(i, line);
-                // only the table's title and page are read for now: its numbers are drawn some other way, and
-                // the column labels alone mean nothing
-                if (!lstrcmpA(t, "FIGHT TOTALS") || !lstrcmpA(t, "JUDGES' SCORES") || StartsWithA(t, "ROUND "))
-                    MenuOnGameItem(t);
+                PostCell(a1, t, 1);  // read with the whole table once its burst ends (PostTick)
             }
         }
         g_orig[i](ctx, base);
@@ -757,7 +868,7 @@ static void Game(int i, X86Regs* ctx, uint8_t* base) {
         wsprintfA(line, "GETSTR id=%u (%X)", a3, a3);
         GameLine(i, line);
         if (a3 == 0x104) MenuOnGameTitle("Game paused");
-        if (a3 == 902) g_selctl_n = 0, g_selctl_open = 0;  // select controller is being built (BLUE CORNER first)
+        if (a3 == 902) g_selctl_n = 0, g_selctl_open = 0, g_selctl_live = 0;  // select controller is being built (BLUE CORNER first)
         if (a3 == 251 && g_selctl_n == 4) g_selctl_open = 1;
         // judges' scores (500-503) and fight totals (550-566): the strings their tables are built from
         if ((a3 >= 500 && a3 <= 503) || (a3 >= 550 && a3 <= 566)) {
