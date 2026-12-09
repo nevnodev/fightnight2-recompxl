@@ -922,7 +922,23 @@ HOOK(000CB900, 0x0CB900)  // AptCb_CB900
 HOOK(000CCCE0, 0x0CCCE0)  // AptCb_Text
 HOOK(000CA980, 0x0CA980)  // AptCb_CA980
 HOOK(000CCB30, 0x0CCB30)  // AptCb_CCB30
-HOOK(000CCA00, 0x0CCA00)  // AptCb_Command
+// AptCb_Command: also watched with the screen reader off, for the title's START (src/common/test_pad.cpp EnterStart)
+namespace fn2 { void FrontEndCommand(const char* cmd); }
+static void Orig_000CCA00(X86Regs* c, uint8_t* b);
+static void Hooked_000CCA00(X86Regs* c, uint8_t* b) { Run(0x0CCA00, c, b, Orig_000CCA00); }
+X86_EXTERN_FUNC(__imp__sub_000CCA00);
+X86_FUNC(sub_000CCA00) {
+    {
+        uint32_t arg1 = 0;
+        char cmd[64];
+        Rd32(base, ctx.esp + 4, &arg1);
+        GuestRaw(base, arg1, cmd, sizeof cmd);
+        fn2::FrontEndCommand(cmd);
+    }
+    if (!fn2::access::On()) return __imp__sub_000CCA00(ctx, base);
+    Hooked_000CCA00(&ctx, base);
+}
+static void Orig_000CCA00(X86Regs* c, uint8_t* b) { __imp__sub_000CCA00(*c, b); }
 HOOK(000CCCA0, 0x0CCCA0)  // AptCb_CCCA0
 HOOK(000CC7E0, 0x0CC7E0)  // AptCb_CC7E0
 HOOK(00160710, 0x160710)  // GetString

@@ -5,6 +5,9 @@
 // shots, one paused replay frame at each setting) changes a setting at once, not saved, each time it appears: render
 // (percent), msaa (0-3), edge (off fxaa smaa), sharpen (percent), aspect (0 screen, 1 4:3, 2 16:9, 3 fill), hud (0 1).
 #include <algorithm>
+#include <cstring>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -26,12 +29,43 @@ namespace {
 void FilePad(input::Pad& pad);
 }
 
+std::string Screen();  // src/game/screens.cpp: the front end screen last opened, empty before the main menu
+
+namespace {
+std::atomic<bool> g_title_passed{false};
+}
+
+// the front end's APT commands (src/game/access_hooks.cpp): "PlayFeSfx?id=start" is the title taking START
+void FrontEndCommand(const char* cmd) {
+    if (!g_title_passed && !std::strncmp(cmd, "PlayFeSfx?id=start", 18)) {
+        g_title_passed = true;
+        LOGR("fn2: PRESS START passed: Enter is A again");
+    }
+}
+
+// Enter is START at the start: through the intro movies and on PRESS START, where the keyboard's START (Escape) is
+// not what anyone reaches for. A press there (A, which is Enter on the keyboard) is START in its place until the title
+// takes it (its start sound); then A is A again, for the autosave popup that follows and the menus. A controller's A
+// behaves the same.
+void EnterStart(input::Pad& pad) {
+    if (g_title_passed) return;
+    if (!Screen().empty()) {  // a menu screen opened (the title passed some other way)
+        g_title_passed = true;
+        return;
+    }
+    if (pad.analog[0] >= 128) {
+        pad.buttons |= uint16_t(1u << input::kStart);
+        pad.analog[0] = 0;
+    }
+}
+
 void TestPad(int port, input::Pad& pad) {
     if (port != 0) return;
     MenuMouse(pad);
     FilePad(pad);
     PcSettingsKey(pad);
     TypingPad(pad);
+    EnterStart(pad);
 }
 
 namespace {
