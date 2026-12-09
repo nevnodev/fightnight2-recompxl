@@ -36,8 +36,12 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Boxer select (src/game/access_menu.cpp): picking the boxer named like the other side's (Ronald Wright against
   Wright) redraws only that name, which was already on screen, so nothing was read. A left/right with a new boxer
   number and nothing new now reads what was redrawn. Heard "RONALD WRIGHT" between Hopkins and Taylor.
-- Not done: Training options says the row left on a move ("FOCUS TRAINING, QUICK TRAINING WILL ...").
-- Next: hear the knockdowns table and judges' scores in a game; Training options.
+- Training options (src/game/access_menu.cpp FinishMove): a move redraws the description, then both rows in screen
+  order (so up and down look alike), and the row left was read with the new description ("FOCUS TRAINING, QUICK
+  TRAINING WILL ..."). A description that starts with a redrawn row's name now names the row reached and is read
+  alone; heard down, down, up, up as QUICK, SKIP, QUICK, FOCUS. The description is drawn twice on some moves, which
+  the settings-row rule took for two rows; the new rule runs first.
+- Next: hear the knockdowns table and judges' scores in a game.
 
 ### 2026-12-09 - Screen reader: the fight store, the pause menu's Select Controller, popup CANCEL
 - Fight store item lists (src/game/access_menu.cpp StoreText): each list (and each LT/RT tab) opens with

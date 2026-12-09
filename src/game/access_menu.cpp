@@ -332,6 +332,19 @@ static void FinishMove(char* say, int cap) {
             SayDescRow(say, cap, label, value, g_items[i]);
             return;
         }
+    // a description that starts with a redrawn row's name names the row reached (Training options: "QUICK TRAINING
+    // WILL ALLOW YOU ...", redrawn with both rows in screen order); it says it all
+    for (int d = 0; d < g_items_n; d++) {
+        if (!IsSentence(g_items[d])) continue;
+        for (int i = 0; i < g_items_n; i++) {
+            int n = lstrlenA(g_items[i]);
+            if (n && StartsWith(g_items[d], g_items[i]) && g_items[d][n] == ' ') {
+                Copy(g_focus, g_items[i]);
+                Append(say, cap, "", g_items[d]);
+                return;
+            }
+        }
+    }
     // popup buttons redraw top to bottom: up reaches the top one, down the bottom one
     if (g_popup && g_items_n == 2 && IsLabel(g_items[0]) && IsLabel(g_items[1]) && g_vdir) {
         const char* t = g_items[g_vdir < 0 ? 0 : 1];
