@@ -213,11 +213,19 @@ static void FieldString(uint8_t* base, uint32_t obj, uint32_t off, char* out, in
 // ---- texts whose first 8 bytes were overwritten: the text object's buffer is freed by the time the call returns, and
 // the heap writes two links over its start ("8G" plus high bytes). The rest is intact, so the whole text is found
 // again in guest memory (the string table) by its tail, and kept per ID ----
+// how many leading bytes were overwritten: 8 (two links), 4 (one, as in the fight prep's descriptions:
+// "<C4 32 F3 83>Y WILLIAMS" for "MANNY WILLIAMS") or 0
 static int Clobbered(const char* t) {
     const uint8_t* u = (const uint8_t*)t;
     for (int i = 0; i < 9; i++)
         if (!u[i]) return 0;
-    return u[3] >= 0x80 && u[7] >= 0x80 && (u[2] >= 0x80 || u[6] >= 0x80);
+    if (u[3] >= 0x80 && u[7] >= 0x80 && (u[2] >= 0x80 || u[6] >= 0x80)) return 8;
+    if (u[3] >= 0x80 && u[3] < 0x90 && u[2] >= 0x80) {
+        for (int i = 4; i < 9; i++)
+            if (u[i] < 0x20 || u[i] >= 0x7F) return 0;
+        return 4;
+    }
+    return 0;
 }
 
 #define MAX_FIXED 256
@@ -242,8 +250,9 @@ static void KeepFixed(const char* id, const char* text) {
     lstrcpynA(g_fixed_text[i], text, sizeof g_fixed_text[0]);
 }
 
-// searches the guest's committed RAM for "<8 printable bytes><tail>\0" starting right after a NUL, other than at skip
-static int FindIn(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int tn, uint32_t skip, char* out, int cap) {
+// searches the guest's committed RAM for "<lost printable bytes><tail>\0" starting right after a NUL, other than at skip
+static int FindIn(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int tn, uint32_t skip, char* out, int cap,
+                  int lost) {
     while (p < end) {
         // the next run of committed guest pages (the add-on walked VirtualQuery's regions)
         uint32_t va = uint32_t(p - base);
@@ -261,10 +270,10 @@ static int FindIn(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int
                 int k = 1;
                 while (k < tn && q[k] == (uint8_t)tail[k]) k++;
                 if (k < tn) continue;
-                uint8_t* s = q - 8;
+                uint8_t* s = q - lost;
                 if (((uint32_t)(s - base) & 0x0FFFFFFF) == (skip & 0x0FFFFFFF) || s[-1] >= 0x20) continue;
                 int ok = 1;
-                for (int j = 0; j < 8; j++)
+                for (int j = 0; j < lost; j++)
                     if (s[j] < 0x20 || s[j] == 0x7F) ok = 0;
                 if (!ok) continue;
                 int n = 0;
@@ -283,17 +292,18 @@ static int FindIn(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int
 
 // searches the guest's RAM, and its 0x80000000 mirror, for "<8 printable bytes><tail>\0" right after a NUL, other
 // than the clobbered buffer itself
-static int FindByTail(uint8_t* base, const char* tail, uint32_t skip, char* out, int cap) {
+static int FindByTail(uint8_t* base, const char* tail, uint32_t skip, char* out, int cap, int lost) {
     int tn = lstrlenA(tail);
     if (tn < 3) return 0;
-    return FindIn(base, base, base + 0x08000000, tail, tn, skip, out, cap) ||
-           FindIn(base, base + 0x80000000u, base + 0x88000000u, tail, tn, skip, out, cap);
+    return FindIn(base, base, base + 0x08000000, tail, tn, skip, out, cap, lost) ||
+           FindIn(base, base + 0x80000000u, base + 0x88000000u, tail, tn, skip, out, cap, lost);
 }
 
 // a text read back after the call: a whole one is kept for its ID, a clobbered one is replaced
 static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown, int cap) {
     if (!id[0] || !shown[0]) return;
-    if (!Clobbered(shown)) {
+    int lost = Clobbered(shown);
+    if (!lost) {
         if (id[0] == '$' && lstrcmpA(id, shown)) KeepFixed(id, shown);
         return;
     }
@@ -305,13 +315,13 @@ static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown,
     uint32_t p = 0;
     Rd32(base, obj + 0x54, &p);
     char found[1024];
-    if (FindByTail(base, shown + 8, p, found, sizeof found)) {
+    if (FindByTail(base, shown + lost, p, found, sizeof found, lost)) {
         KeepFixed(id, found);
         lstrcpynA(shown, found, cap);
         return;
     }
     // not found: say the intact part only
-    int i = 8;
+    int i = lost;
     while (shown[i] == ' ') i++;
     char rest[1024];
     lstrcpynA(rest, shown + i, sizeof rest);

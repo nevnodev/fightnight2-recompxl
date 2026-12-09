@@ -151,6 +151,7 @@ static const struct {
     {"CMTRAININGSUMMARY", "Training summary"},
     {"TRAINOPTS", "Training options"},
     {"CMCAREERCENTRAL", "Career central"},
+    {"CMFIGHTPREPSINVOICE", "Fight prep"},
     {"CMSCHEDULE", "Schedule"},
     {"CMMATCHUP", "Matchup"},
     {"RANKINGS", "Rankings"},
@@ -737,6 +738,120 @@ static void KeyboardField(const char* text, char* say, int cap) {
 // with its description, $N+1. A move redraws the row left and the row reached, then the description of the one
 // reached, so the description says which row is highlighted ----
 #define MAX_STORE 64
+// ---- career fight prep (CMFIGHTPREPSINVOICE): five rows (trainer, cutman, entrance music, entrance effects,
+// entourage), each a choice $7xxx and its price $$N, an account box (balance, expenses, account, set in that order) and
+// the highlighted choice's description, the first $7xxx drawn after a key. Every key redraws the description, the rows
+// it touched and then the highlighted row's label $6201..$6205; up and down two rows with their prices (or all of them),
+// left and right the row's new price first, the description, the balance and expenses, then the row's new choice.
+// Read as "Trainer: SPEED SPECIALIST, $1,000. MANNY WILLIAMS ..." once the redraw ends (MenuTick) ----
+static int g_prep;          // the screen is open
+static int g_prep_key;      // 0 none, 1 opened, 2 up/down, 3 left/right: what the redraw being read answers
+static int g_prep_desc;     // the next $7xxx is the description
+static int g_prep_row = -1;    // the highlighted row
+static int g_prep_value = -1;  // the row whose choice was just drawn: a price next is its price
+static int g_prep_money = -1;  // the next money text's slot (0 balance, 1 expenses, 2 account), or -1
+static char g_prep_name[5][MAX_TEXT], g_prep_price[5][32], g_prep_label[5][32], g_prep_money_t[3][32];
+static char g_prep_text[MAX_TEXT];
+static ULONGLONG g_prep_due;
+
+// the row a choice or description belongs to, by its string number
+static int PrepRow(int n) {
+    if (n >= 7100 && n < 7110) return 0;
+    if (n >= 7110 && n < 7120) return 1;
+    if (n >= 7120 && n < 7160) return 2;
+    if ((n >= 7160 && n < 7200) || (n >= 7300 && n < 7400)) return 3;
+    if (n >= 7200 && n < 7300) return 4;
+    return -1;
+}
+
+static void PrepKey(int key) {
+    g_prep_key = key;
+    g_prep_desc = 1;
+    g_prep_value = -1;
+    g_prep_money = -1;
+    g_prep_due = 0;
+}
+
+// a text drawn on the screen: 1 when it was the screen's (popups over it read as any popup)
+static int PrepText(const char* id, const char* text) {
+    if (g_popup_open || g_popup) return 0;
+    int num = PlainId(id) ? ParseInt(id + 1) : -1;
+    if (id[0] == '$' && id[1] == '$') {
+        if (g_prep_value >= 0) {
+            lstrcpynA(g_prep_price[g_prep_value], text, sizeof g_prep_price[0]);
+        } else if (g_prep_key == 3 && g_prep_desc && g_prep_row >= 0) {
+            lstrcpynA(g_prep_price[g_prep_row], text, sizeof g_prep_price[0]);  // left/right: the new price first
+        } else if (g_prep_money >= 0 && g_prep_money < 3) {
+            lstrcpynA(g_prep_money_t[g_prep_money++], text, sizeof g_prep_money_t[0]);
+        } else if (!g_prep_desc) {
+            g_prep_money = 0;  // left/right: balance and expenses after the description
+            lstrcpynA(g_prep_money_t[g_prep_money++], text, sizeof g_prep_money_t[0]);
+        }
+        g_prep_value = -1;
+        if (g_prep_due) g_prep_due = GetTickCount64() + 150;
+        return 1;
+    }
+    g_prep_value = -1;
+    if (num == 6103) {  // BALANCE: the account box's three amounts follow
+        g_prep_money = 0;
+        return 1;
+    }
+    if (num >= 6201 && num <= 6205) {
+        g_prep_row = num - 6201;
+        lstrcpynA(g_prep_label[g_prep_row], text, sizeof g_prep_label[0]);
+        if (g_prep_key) g_prep_due = GetTickCount64() + 150;  // its price may still follow
+        return 1;
+    }
+    int row = PrepRow(num);
+    if (row >= 0) {
+        if (g_prep_desc) {
+            Copy(g_prep_text, text);
+            g_prep_desc = 0;
+        } else {
+            Copy(g_prep_name[row], text);
+            g_prep_value = row;
+        }
+        if (g_prep_due) g_prep_due = GetTickCount64() + 150;
+    }
+    return 1;  // the rest (the account box's labels, MATCHUP, the song ticker, hints) is the screen's chrome
+}
+
+// "ENTRANCE MUSIC" -> "Entrance music"
+static void NameCaseMenu(const char* t, char* out, int cap) {
+    int n = 0;
+    for (; t[n] && n < cap - 1; n++) out[n] = n && t[n] >= 'A' && t[n] <= 'Z' ? (char)(t[n] + 32) : t[n];
+    out[n] = 0;
+}
+
+// once a redraw ends: what it answers
+static void PrepSay(char* say, int cap) {
+    int r = g_prep_row;
+    if (r < 0) return;
+    char t[MAX_TEXT * 2], label[64];
+    NameCaseMenu(g_prep_label[r], label, sizeof label);
+    say[0] = 0;
+    if (g_prep_key == 1) {
+        lstrcpynA(say, "Fight prep", cap);
+        if (g_prep_money_t[2][0]) {
+            wsprintfA(t, "Account %s, expenses %s, balance %s", g_prep_money_t[2], g_prep_money_t[1], g_prep_money_t[0]);
+            Append(say, cap, ". ", t);
+        }
+    }
+    if (g_prep_key == 3) {
+        Append(say, cap, ". ", g_prep_name[r]);
+    } else {
+        wsprintfA(t, "%s: %s", label, g_prep_name[r]);
+        Append(say, cap, ". ", t);
+    }
+    if (g_prep_price[r][0]) Append(say, cap, ", ", g_prep_price[r]);
+    if (g_prep_text[0] && lstrcmpA(g_prep_text, g_prep_name[r])) Append(say, cap, ". ", g_prep_text);
+    if (g_prep_key == 3 && g_prep_money_t[0][0]) {
+        wsprintfA(t, "Balance %s", g_prep_money_t[0]);
+        Append(say, cap, ". ", t);
+    }
+    g_prep_key = 0;
+}
+
 static int g_store;          // an item list is open
 static int g_store_listing;  // its rows are being drawn (the header came before)
 static int g_store_open;     // the next description is the list's first announcement
@@ -871,6 +986,15 @@ void MenuOnCommand(const char* cmd) {
         g_corner_cfg = 0;
         g_corner_config[0] = 0;
         StoreReset(0);
+        g_prep = !lstrcmpA(id, "CMFIGHTPREPSINVOICE");
+        if (g_prep) {
+            g_batch = BATCH_NONE;  // the screen is read by PrepSay
+            g_prep_row = -1;
+            for (int k = 0; k < 5; k++) g_prep_name[k][0] = g_prep_price[k][0] = 0;
+            g_prep_money_t[0][0] = g_prep_money_t[1][0] = g_prep_money_t[2][0] = 0;
+            g_prep_text[0] = 0;
+            PrepKey(1);
+        }
     } else if (StartsWith(cmd, "FEA_SetStoreType?type=")) {
         StoreReset(lstrcmpA(cmd + 22, "FIGHTSTORE") != 0);
         if (g_store) g_batch = BATCH_NONE;
@@ -881,6 +1005,10 @@ void MenuOnCommand(const char* cmd) {
         g_popup_open = 1;
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=confirm") || !lstrcmpA(cmd, "PlayFeSfx?id=cancel")) {
         g_popup = 0;  // a popup closes when its button is pressed
+    } else if (g_prep && !g_popup_open && !g_popup && !lstrcmpA(cmd, "PlayFeSfx?id=updown")) {
+        PrepKey(2);
+    } else if (g_prep && !g_popup_open && !g_popup && !lstrcmpA(cmd, "PlayFeSfx?id=leftright")) {
+        PrepKey(3);
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=updown")) {
         StartBatch(BATCH_MOVE, 900, say, sizeof(say));
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=leftright") || !lstrcmpA(cmd, "PlayFeSfx?id=bbbleftright")) {
@@ -977,6 +1105,10 @@ void MenuOnText(const char* id, const char* text_in) {
         // deletions are always ours, since the add-on is what sees the field
         int deleted = StartsWith(say_kb, "deleted");
         if (say_kb[0] && (deleted || GetTickCount64() - g_ext_speak_at > 600)) Speak(say_kb);
+        return;
+    }
+    if (g_prep && !digits && text[0] && PrepText(id, text)) {
+        LeaveCriticalSection(&g_lock);
         return;
     }
     if (g_store && !digits && text[0]) {
@@ -1094,6 +1226,15 @@ void MenuTick(void) {
         g_help_at = 0;
         if (g_help_say[0]) {
             lstrcpynA(say, g_help_say, sizeof say);
+            LeaveCriticalSection(&g_lock);
+            Speak(say);
+            return;
+        }
+    }
+    if (g_prep_due && now >= g_prep_due) {
+        g_prep_due = 0;
+        PrepSay(say, sizeof say);
+        if (say[0]) {
             LeaveCriticalSection(&g_lock);
             Speak(say);
             return;

@@ -19,6 +19,22 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-09 - Screen reader: career fight prep
+- Fight prep (CMFIGHTPREPSINVOICE, src/game/access_menu.cpp PrepText/PrepSay): five rows (trainer, cutman, entrance
+  music, entrance effects, entourage), each a choice $7xxx with its price, an account box and the highlighted choice's
+  description. Every key redraws the description first ($7101 for $7100's ...; the first $7xxx after the key), the rows
+  it touched, then the highlighted row's label $6201..$6205. Before: "CMFIGHTPREPSINVOICE. RONNIE ATLAS. $0. $0 ...",
+  moves read the row left or "INVOICE SUMMARY". Now, read once the redraw ends: "Fight prep. Account $18,350, expenses
+  $0, balance $18,350. Trainer: BASIC TRAINER, $0. RONNIE ATLAS", up/down "Cutman: BASIC CUTMAN, $0. HERBIE
+  BERNSTEIN", left/right "SPEED SPECIALIST, $1,000. MANNY WILLIAMS LOWER POINT REQUIREMENTS ... Balance $17,350".
+  Heard on all five rows. Rows by string number: 7100s trainer, 7110s cutman, 7120-7159 music, 7160s and 7300s
+  effects, 7200s entourage.
+- The descriptions arrived with their first 4 bytes overwritten ("<C4 32 F3 83>Y WILLIAMS" for MANNY WILLIAMS; the
+  screen shows it whole): one heap link over a freed buffer, where the known case was 8 bytes. RepairText now handles
+  both, finding the whole text again in guest memory by its tail.
+- Next: cutman's up-left and down-left (NevEd hears them swapped); Profile manager opens on the loaded profile but says
+  NEW/LOAD.
+
 ### 2026-12-09 - Screen reader: cutman damage, the post-fight tables, boxer select
 - Cutman (src/game/access_sound.cpp): every area read "fine" because the damage was read through the pad object's
   +0x08, which is a float (1.0), not the boxer. The corner check at 0x38150 runs on the object that owns the pad object
