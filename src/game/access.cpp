@@ -114,15 +114,11 @@ bool On() { return g_on.load(std::memory_order_relaxed); }
 // port's NVDA speech, the add-on's version.dll doing the reading there meanwhile
 void Init() {
     const std::string& want = app::Get().screen_reader;
-#ifdef _WIN32
-    // the add-on's version.dll reads the same menus: with it loaded the built-in reader stays out (two readers, one
-    // log file)
-    const bool addon = speech::Active();
-    const bool on = want == "on" && !addon;
-    if (want == "on" && addon) LOGR("fn2: screen reader left to the fn2-access add-on (version.dll)");
-#else
-    const bool on = want == "on" || (want == "auto" && speech::Active());
-#endif
+    // the fn2-access add-on's version.dll reads the same menus: with it loaded the built-in reader stays out (two
+    // readers, one log file). Otherwise auto is on while a screen reader runs: NVDA on Windows, VoiceOver on a Mac
+    const bool addon = speech::AddOn();
+    const bool on = !addon && (want == "on" || (want == "auto" && speech::Active()));
+    if (addon && want != "off") LOGR("fn2: screen reader left to the fn2-access add-on (version.dll)");
     LOGR("fn2: screen reader %s (screen_reader = %s)", on ? "on" : "off", want.c_str());
     if (!on) return;
     std::error_code ec;
