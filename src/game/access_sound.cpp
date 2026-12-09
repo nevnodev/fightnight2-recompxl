@@ -252,13 +252,13 @@ static GuestFn g_corner_orig;
 static void CornerPadDetour(X86Regs* ctx, uint8_t* base) {
     uint32_t o = ctx->ecx;
     g_corner_orig(ctx, base);
-    static uint32_t last_obj, last_state = 0xFFFFFFFF, last_tool = 0xFFFFFFFF, last_area;
+    static uint32_t last_obj, last_state = 0xFFFFFFFF, last_tool = 0xFFFFFFFF, last_area, last_aim;
     static ULONGLONG last_at, seen_at;
     ULONGLONG now = GetTickCount64();
     const uint8_t* p = base + o;
     if (!GuestOk(p + 0x13C, 0x60)) return;
     uint32_t state = *(const uint32_t*)(p + 0x18C), tool = *(const uint32_t*)(p + 0x194);
-    uint32_t area = *(const uint32_t*)(p + 0x138);
+    uint32_t area = *(const uint32_t*)(p + 0x138), aim = *(const uint32_t*)(p + 0x13C);
     char say[400];
     say[0] = 0;
     if (o != last_obj || now - seen_at > 5000) {
@@ -271,21 +271,20 @@ static void CornerPadDetour(X86Regs* ctx, uint8_t* base) {
         last_tool = tool;
     } else if (tool != last_tool && (tool == 0 || tool == 1)) {
         lstrcpyA(say, tool == 0 ? "Swelling tool" : "Cut tool");
-    } else if (state == 2 && area != last_area && area >= 1 && area <= 4) {
+    } else if (state == 1 && aim != last_aim && aim >= 1 && aim <= 4) {
+        // the area the left stick points at, before it is let go: 0x36F90 picks it by left or right, then up when the
+        // stick is not below the middle at all, so on keys A alone (or W let go after S) is up left
+        AreaStatus(base, o, (int)aim, say, sizeof say);
+        last_aim = aim;
+    } else if (state == 2 && area != last_area && area != last_aim && area >= 1 && area <= 4) {
         AreaStatus(base, o, (int)area, say, sizeof say);
     } else if (state == 2 && last_state == 5) {
-        // a treatment just ended: how that area is now, then what is left
-        char sum[300];
-        CornerSummary(base, o, sum, sizeof sum);
-        if (area >= 1 && area <= 4) {
-            AreaStatus(base, o, (int)area, say, sizeof say);
-            lstrcatA(say, ". ");
-        }
-        lstrcatA(say, sum);
+        // a treatment just ended: only what is left (the time is short; "fine" is said only when aiming at an area)
+        CornerSummary(base, o, say, sizeof say);
         CornerLogDamage(base, o);
     }
-    if (state == 2) last_area = area;
-    if (state == 0) last_area = 0;
+    if (state == 2) last_area = area, last_aim = area;
+    if (state == 0) last_area = last_aim = 0;
     seen_at = now;
     if (say[0]) {
         LogF("CORNER say \"%s\"", say);

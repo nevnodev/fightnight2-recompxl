@@ -32,8 +32,13 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - The descriptions arrived with their first 4 bytes overwritten ("<C4 32 F3 83>Y WILLIAMS" for MANNY WILLIAMS; the
   screen shows it whole): one heap link over a freed buffer, where the known case was 8 bytes. RepairText now handles
   both, finding the whole text again in guest memory by its tail.
-- Next: cutman's up-left and down-left (NevEd hears them swapped); Profile manager opens on the loaded profile but says
-  NEW/LOAD.
+- Cutman (src/game/access_sound.cpp): NevEd heard up-left and down-left swapped. 0x36F90 picks the area the left stick
+  points at by left or right past a threshold, then up unless the stick is below the middle at all (y < 0), and the
+  pick is kept when the stick is let go; on keys, A alone or S let go a moment before A can land on either left area
+  (seen: a resting stick at y -2 gives down). The area pointed at (+0x13C) is now read while aiming, before it is
+  chosen, and not again when chosen. At NevEd's ask a finished treatment reads only what is left ("Swelling right eye,
+  up left" or "No cuts or swelling"); "fine" is said only when aiming at an area.
+- Next: Profile manager opens on the loaded profile but says NEW/LOAD.
 
 ### 2026-12-09 - Screen reader: cutman damage, the post-fight tables, boxer select
 - Cutman (src/game/access_sound.cpp): every area read "fine" because the damage was read through the pad object's
