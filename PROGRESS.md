@@ -19,6 +19,35 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-11 - LAN play: lockstep prototype (src/game/netplay.cpp)
+- Model: the US release's online fights (read from the US xbe, not needed to build): every frame both sides send
+  their controller plus a checksum, a few frames ahead. Here over UDP, set by env vars for now
+  (FN2_NET=local_port:peer_ip:peer_port, FN2_NET_SIDE=0|1, FN2_NET_DELAY=frames). Side 0's controller is port 0 and
+  side 1's is port 1 on both copies, as one console with two controllers (src/common/test_pad.cpp calls NetPad).
+- A frame is the game's pad update 0x935A0 (0x231940 in EA's pad library is hooked too). The random streams are
+  seeded at boot from the clock (0x169720, a FILETIME's low word through 0x247A79): one seed in a net game.
+- What made two copies part, and the fix for each:
+  - Loads: 0xCD910 reads the pads to let START skip, as often as the load lasts. Those reads are not frames now:
+    both controllers read empty and the pad table is put back.
+  - Menu screens load at different speeds, so frame counts drift by one in the menus. As in the US game the strict
+    sync starts at the bell: an epoch starts when game time (0x37DE1C) leaves 0, side 0 sends its random state and
+    side 1 takes it.
+  - The game's 100 Hz clock thread (0x2346C0, ticks at 0x39D270/0x39D274 that schedule 0x234010's timed calls):
+    in a net game it only waits, and each frame adds two ticks.
+  - Stream 0 (0x351FB4) is drawn by presentation (commentary picks 0x109FD0, crowd) on audio timing: left out of
+    the checksum. Streams 1-3 are the fight's.
+- Result, two copies on one PC: in step through the menus and a fight for 3 to 9 minutes (Hard Hits) and up to
+  7.5 minutes (Play Now).
+- Still parting: the round start (0x2EAF0 waits on 0x163CF0, the match object 0x37FFD0) comes one pad update
+  earlier on one side. The task runner 0x14C920 counts a logic pass (0x37FE34) only when no task is waiting, so the
+  logic's passes are not locked to the pad updates.
+- Tracing aids, all off unless set:
+  - FN2_NET_TRACE=1 keeps the last 400 frames of state and of who drew random numbers, and logs them at a desync.
+  - FN2_NET_STACK=caller logs the guest stack where a caller draws.
+  - FN2_NET_WATCH=guest address puts a hardware write watch on it and names the writer by the code DLL's exports.
+- Next: lock the logic passes to the shared frames, or skip the between-round corners, ring girl and knockdown
+  replays in net fights (NevEd's suggestion). Then a main-menu LAN entry, created-boxer transfer, PC to Mac.
+
 ### 2026-12-09 - Screen reader: career fight prep
 - Fight prep (CMFIGHTPREPSINVOICE, src/game/access_menu.cpp PrepText/PrepSay): five rows (trainer, cutman, entrance
   music, entrance effects, entourage), each a choice $7xxx with its price, an account box and the highlighted choice's

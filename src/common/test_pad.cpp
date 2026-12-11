@@ -24,6 +24,9 @@ void MenuMouse(input::Pad& pad);  // menu_mouse.cpp
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
 void TypingPad(input::Pad& pad);      // src/game/typing.cpp
+namespace net {
+void NetPad(int port, input::Pad& pad);  // src/game/netplay.cpp: a LAN game's two controllers
+}
 
 namespace {
 void FilePad(input::Pad& pad);
@@ -60,12 +63,14 @@ void EnterStart(input::Pad& pad) {
 }
 
 void TestPad(int port, input::Pad& pad) {
-    if (port != 0) return;
-    MenuMouse(pad);
-    FilePad(pad);
-    PcSettingsKey(pad);
-    TypingPad(pad);
-    EnterStart(pad);
+    if (port == 0) {
+        MenuMouse(pad);
+        FilePad(pad);
+        PcSettingsKey(pad);
+        TypingPad(pad);
+        EnterStart(pad);
+    }
+    net::NetPad(port, pad);
 }
 
 namespace {
