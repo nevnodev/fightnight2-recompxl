@@ -137,6 +137,7 @@ struct State {
     bool fight = false;      // this epoch is a fight (game time running)
     bool lan_hold = false;   // our controller held since the session began: not yet ours to send
     bool screen_edge = false;  // a menu screen came up (FeInitScreen) since the last frame
+    std::chrono::steady_clock::time_point heard;  // the other side's last packet (a LAN session ends after 10 s of silence)
     int side = 0;
     int delay = 3;
     SOCKET sock = INVALID_SOCKET;
@@ -393,6 +394,7 @@ void Receive() {
             LanStray(&pk, n, from);
             continue;
         }
+        g.heard = std::chrono::steady_clock::now();
         if (pk.epoch > 1) g.their_closed[pk.epoch - 1] = pk.prev_closed;
         if (pk.epoch > g.their_epoch) g.their_epoch = pk.epoch, g.their_newest = 0;
         if (pk.epoch == g.their_epoch) g.their_newest = std::max(g.their_newest, pk.frame);
@@ -659,6 +661,18 @@ void Resync(bool dry) {
 }
 
 // the game's pad update starts a frame; poller 1 the menus', 2 the fight's
+// a LAN session whose other side went quiet (closed, crashed, or the network dropped it): the session ends and this
+// copy plays on alone, our controller as player one
+bool LanSilent() {
+    if (!g.lan || std::chrono::steady_clock::now() - g.heard < std::chrono::seconds(10)) return false;
+    LOGR("net: LAN: nothing from the other copy for 10 s at epoch %u frame %u, the session ends", g.epoch, g.frame);
+    g.on = g.lan = g.lan_enter = g.lan_hold = false;
+    if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+    g.sock = INVALID_SOCKET;
+    ::Speak("The other player left. The LAN session has ended.");
+    return true;
+}
+
 void Step(int poller) {
     FlushDraws();
     {  // the match object's phase words, logged as they change
@@ -725,6 +739,7 @@ void Step(int poller) {
                 const auto now = std::chrono::steady_clock::now();
                 if (now - last_send >= std::chrono::milliseconds(4)) Send(0, false), last_send = now;
                 Receive();
+                if (LanSilent()) return;
                 if (now - last_note >= std::chrono::seconds(5)) {
                     LOGR("net: epoch %u waits for the other side's random state", g.epoch);
                     last_note = now;
@@ -782,6 +797,7 @@ void Step(int poller) {
         }
         Receive();
         if (TheirInput(theirs)) break;
+        if (LanSilent()) return;
         if (now - last_note >= std::chrono::seconds(5)) {
             LOGR("net: epoch %u frame %u waits for the other side (they are at epoch %u frame %u)", g.epoch, g.frame,
                  g.their_epoch, g.their_newest);
@@ -972,6 +988,7 @@ void LanBegin(int side, const sockaddr_in& peer) {
     g.side = side;
     g.peer = peer;
     g.on = g.lan = g.lan_enter = true;
+    g.heard = std::chrono::steady_clock::now();
     g.fight = g.screen_edge = false;
     g.lan_hold = true;
     g.epoch = 1, g.frame = 0, g.frames_total = 0, g.prev_closed = 0;
