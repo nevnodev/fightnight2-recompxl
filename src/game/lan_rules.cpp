@@ -107,6 +107,12 @@ void LanRulesHost() {
     g_asked = g_saved = false;
 }
 
+// the Settings screen being unpacked is the rules screen (menus.cpp patches its rows)
+bool LanRulesOpening() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    return g_open && g_asked;
+}
+
 bool LanRulesMode() {
     std::lock_guard<std::mutex> hold(g_lock);
     return g_mode;

@@ -44,6 +44,7 @@ void PcPageLoaded(uint32_t settings_const);
 void TypingEvent(const std::string& name);       // typing.cpp
 void LanButton(int button);                      // below
 void LanRulesHost();                             // lan_rules.cpp
+bool LanRulesOpening();
 bool LanRulesMode();
 std::string LanRulesText();
 bool LanPopup();
@@ -125,6 +126,14 @@ const PatchV kVirKB[] = {
      Body({0xa2, 0x16, 0x5a, 0xa3, 0x36, 0x01, 0x3d, 0x17,  // callGF("FN2_VKBCLOSE"), the result dropped
            0x99, 0x00, 0x00, 0x00, 0xd0, 0x00, 0x00, 0x00},  // to the end
           224)},
+};
+
+// Settings as the LAN rules screen (lan_rules.cpp): initGUI adds its rows one by one. Difficulty's addItem (0x9370,
+// for the computer boxer only) becomes pushes and pops, and from the audio rows on (0x93E6: if PLATFORM == "XBOX" ...)
+// a branch goes to the panel's start (0x94AB), so only the fight rules are rows
+const PatchV kLanRules[] = {
+    {0x9370, {0xae, 0x20, 0x5a, 0xae, 0x91, 0xb2, 0x92}, {0xae, 0x20, 0x17, 0x5a, 0x17, 0x5a, 0x17}},
+    {0x93e6, {0xae, 0x67, 0xa2, 0x68, 0x49, 0x12}, {0x99, 0x00, 0xbf, 0x00, 0x00, 0x00}},
 };
 
 // the title menu's popup flow (see the top): goPlayOnline from 0x31590, goOnline's tail, goCareer's body, B's case
@@ -224,7 +233,7 @@ void Edit(uint32_t big, uint32_t size) {
     const uint32_t count = BE(big + 8);
     uint32_t e = big + 16;
     uint32_t settings = 0, apt = 0, apt_size = 0, cst = 0, cst_size = 0, opt = 0, opt_size = 0, opt_cst = 0, opt_cst_size = 0;
-    uint32_t vkb = 0, vkb_size = 0, vkb_cst = 0, vkb_cst_size = 0;
+    uint32_t vkb = 0, vkb_size = 0, vkb_cst = 0, vkb_cst_size = 0, set_apt = 0, set_apt_size = 0;
     for (uint32_t i = 0; i < count && i < 64; i++) {
         const uint32_t off = BE(e), len = BE(e + 4);
         const std::string name = kernel::ReadCString(e + 8, 64);
@@ -236,6 +245,7 @@ void Edit(uint32_t big, uint32_t size) {
         if (name == "options.apt") opt = big + off, opt_size = len;
         if (name == "options.const") opt_cst = big + off, opt_cst_size = len;
         if (name == "settings.const") settings = big + off;
+        if (name == "settings.apt") set_apt = big + off, set_apt_size = len;
         if (name == "stdVirKB.apt") vkb = big + off, vkb_size = len;
         if (name == "stdVirKB.const") vkb_cst = big + off, vkb_cst_size = len;
     }
@@ -262,6 +272,9 @@ void Edit(uint32_t big, uint32_t size) {
         }
     }
     if (settings) fn2::PcPageLoaded(settings);
+    if (set_apt && set_apt_size == 46005 && fn2::LanRulesOpening() &&
+        ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen"))
+        LOGR("fn2: the LAN rules screen shows only the fight rules");
     if (opt && opt_size == 135960 && opt_cst && ApplyV(opt, kOptions, std::size(kOptions), "Options")) {
         ReplaceText(opt_cst, opt_cst_size, "m_rightAnalogBtn", "B,40,PC SETUP");
         ReplaceText(opt_cst, opt_cst_size, "XXXXXXXXXXXXX SETTINGS XXXXXXXXXXXXXXXX", "CIRCLE");
