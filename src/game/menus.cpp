@@ -247,7 +247,7 @@ void Edit(uint32_t big, uint32_t size) {
             ApplyV(apt, kTitleLan, std::size(kTitleLan), "the title menu's popups")) {
             ReplaceText(cst, cst_size, "NO HARDWARE", "goCareer");
             ReplaceText(cst, cst_size, "XXXXXXXXXXXXX career XXXXXXXXXXXXXXXX", "FN2_QUIT");
-            PointText(cst, kRowItem, "LAN PLAY");
+            PointText(cst, kRowItem, "$FN2LAN");  // an ID, so the menu reader hears it too (PopupTextSet)
             for (int i = 0; i < 4; i++) {
                 if (!g_popup_text[i]) g_popup_text[i] = mem::AllocSystem(kPopupTextSize);
                 const uint32_t at = cst + 0x20 + kPopupItems[i] * 8;
@@ -297,24 +297,11 @@ Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY row did
 std::string g_address;     // this PC's addresses, while hosting
-// The screen reader learns texts through the string-id callback, which our literal texts skip: the popup is said
-// here, and its highlight followed from the controller (two buttons: up the first, down the second; it opens on
-// the second)
-std::string g_buttons[2];
-int g_highlight = 1;
 }  // namespace
 
-// each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey)
-void LanPopupPad(const input::Pad& pad) {
-    static bool was_up = false, was_down = false;
-    const bool up = (pad.buttons >> input::kUp & 1) || pad.ly > 16000;
-    const bool down = (pad.buttons >> input::kDown & 1) || pad.ly < -16000;
-    if (g_up != Pop::None && Screen() == "MAINMENU") {
-        if (up && !was_up && g_highlight != 0) g_highlight = 0, Speak(g_buttons[0].c_str());
-        if (down && !was_down && g_highlight != 1) g_highlight = 1, Speak(g_buttons[1].c_str());
-    }
-    was_up = up, was_down = down;
-}
+// each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey). The popup's texts now go through the
+// text callback (PopupTextSet), so the menu reader says them and follows the highlight itself: nothing to do here.
+void LanPopupPad(const input::Pad&) {}
 
 // 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up
 void LanButton(int button) {
@@ -393,8 +380,6 @@ bool LanPopup() {
     PopupText(2, b0);
     PopupText(3, b1);
     g_up = what;
-    g_buttons[0] = b0, g_buttons[1] = b1, g_highlight = 1;
-    Speak((std::string(title) + ". " + text + " " + b1 + ", selected. Up for " + b0 + ".").c_str());
     return true;
 }
 
@@ -402,6 +387,13 @@ bool LanPopup() {
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
+    if (!std::strcmp(id, "$FN2LAN")) {  // the sixth title row
+        static uint32_t row = 0;
+        if (!row) row = OurText("LAN PLAY");
+        const uint32_t own = kernel::R32(obj + 0x54);
+        kernel::W32(obj + 0x54, row);
+        return own;
+    }
     if (std::strncmp(id, "$FN2POP", 7) || id[7] < '0' || id[7] > '3' || id[8]) return 0;
     const int i = id[7] - '0';
     if (!g_popup_text[i]) return 0;
