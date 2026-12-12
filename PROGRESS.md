@@ -10,7 +10,8 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   decoded by the runtime
 - Smoke: `scripts/smoke.sh` (scripts/pad/fight.txt) SMOKE OK
 - Keyboard and mouse (kbm-input): punch keys by controller config, mouse punching by speed or position, PC typing on
-  the on-screen keyboard; haymakers not confirmed
+  the on-screen keyboard; number pad punches, Right Ctrl block, Space haymakers; haymakers and the
+  owner's comma key not confirmed
 - GitHub: hk21x/fightnight2-recomp (private), main pushed; SDK on fork branch fn2-hold-aspect f54de77 (fork main
   5af29c1 + FN2's runtime changes), to gate before fork main
 - Windows: 8303063 on GPU-VM (Arc, 1920x800, fps_cap 240): 40 minutes of every mode, smooth motion 170-210 fps in play;
@@ -20,6 +21,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   freed (1.07 GB after 40 min), the gym drills' instruction popups held at 16:9
 
 ## Log
+
+### 2026-12-12 - Number pad, Right Ctrl block, Space haymakers; comma and haymakers still open
+- Number pad (NumLock on): 7 9 straights, 4 6 hooks, 1 3 uppercuts; Right Ctrl blocks, aimed with 7 8 9 / 4 5 6 (RT +
+  the right stick on CONFIG 1-4, the stick alone on 5/6); Space or left Ctrl the haymaker; Space no longer blocks
+  (61dab62, 6b86d5b). Scripted fight: every key and block direction as meant. The owner: number pad and blocks work.
+- Comma: in the owner's run (499 key-trace lines, M seen) GetAsyncKeyState never once reported VK_OEM_COMMA, held or
+  alone; nothing in the game or SDK hooks keys (no SetWindowsHookEx/RegisterHotKey; raw input is mouse only), layout
+  en-US (comma = 0xBC), NVDA has no plain-comma gesture (DragAndDrop add-on: NVDA+comma only). So the key does not
+  reach the system's key state on that machine; kbm-test/comma-check.ps1 (outside the repo) reads it the game's way
+  outside the game to tell the keyboard from the game. Number pad 3 is the same punch.
+- Haymakers: slot trace (FN2_SLOT_TRACE) of 4 against Space+4 and 1 against Space+1: the 0x58-byte input slot differs
+  only in the stick path (Space+4 shows ALT:right-hook, the roll under, ALT:left-hook, left-hook), no haymaker flag; the
+  game decides later. My Gym's drills count them: lesson object (0x2FC30-0x2FF80) goals at +0x14C + 4*stat, the
+  haymaker drill (text 12514/12515, set 3) sets +0x1A0/+0x1A4 = 5, so stats 21/22 are haymaker hooks/uppercuts landed.
+  Next: the owner's real haymaker motion on a pad and the My Gym haymaker drill with Space, or a hook on those stats.
+- Mac: key reading is GetAsyncKeyState through the SDL shim (number pad, both Ctrls, Space, comma all mapped) and
+  input::TakeMouse; typing comes as WM_CHAR, which the SDL host already sends from SDL_EVENT_TEXT_INPUT. Mac laptops
+  have no number pad and no right Control, so blocking there needs another key.
 
 ### 2026-12-12 - Keyboard and mouse: punch keys by controller config, mouse punching, PC typing works
 Branch kbm-input (from lan-netplay facab6a); everything resolves into controller 1's pad in fn2::TestPad before
