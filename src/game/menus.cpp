@@ -275,7 +275,9 @@ bool PcPageShown();     // pc_page.cpp
 void PcFightKey();      // pc_page.cpp: X on the fight's pause menu
 // X on a fight's pause menu: PC Settings in the pause menu's own Settings panel (pc_page.cpp); X on Options is Options'
 // own key handler's (pc_page.cpp too). The press reaches the game: the pause menu's handler is what opens it.
+void LanPopupPad(const input::Pad& pad);
 void PcSettingsKey(input::Pad& pad) {
+    LanPopupPad(pad);
     static bool was = false;
     const int x = input::kX - input::kA;
     const bool now = pad.analog[x] > 128;
@@ -294,7 +296,24 @@ Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY row did
 std::string g_address;     // this PC's addresses, while hosting
+// The screen reader learns texts through the string-id callback, which our literal texts skip: the popup is said
+// here, and its highlight followed from the controller (two buttons: up the first, down the second; it opens on
+// the second)
+std::string g_buttons[2];
+int g_highlight = 1;
 }  // namespace
+
+// each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey)
+void LanPopupPad(const input::Pad& pad) {
+    static bool was_up = false, was_down = false;
+    const bool up = (pad.buttons >> input::kUp & 1) || pad.ly > 16000;
+    const bool down = (pad.buttons >> input::kDown & 1) || pad.ly < -16000;
+    if (g_up != Pop::None && Screen() == "MAINMENU") {
+        if (up && !was_up && g_highlight != 0) g_highlight = 0, Speak(g_buttons[0].c_str());
+        if (down && !was_down && g_highlight != 1) g_highlight = 1, Speak(g_buttons[1].c_str());
+    }
+    was_up = up, was_down = down;
+}
 
 // 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up
 void LanButton(int button) {
@@ -313,14 +332,12 @@ void LanButton(int button) {
         if (button == 0) {
             if (net::LanHost(g_address)) {
                 g_next = Pop::WaitHost;
-                Speak("Hosting a LAN fight. Waiting for a player to join.");
             } else {
                 g_next = Pop::None;
                 Speak("LAN play could not start: the network port is in use.");
             }
         } else {
             g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
-            Speak("Looking for a LAN fight to join.");
         }
         break;
     case Pop::WaitHost:
@@ -367,6 +384,8 @@ bool LanPopup() {
     PopupText(2, b0);
     PopupText(3, b1);
     g_up = what;
+    g_buttons[0] = b0, g_buttons[1] = b1, g_highlight = 1;
+    Speak((std::string(title) + ". " + text + " " + b1 + ", selected. Up for " + b0 + ".").c_str());
     return true;
 }
 
