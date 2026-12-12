@@ -51,6 +51,7 @@ namespace fn2 {
 uint32_t mouse_punch = 0;           // the setting: 0 stick speed (the old way), 1 stick position
 bool punch_keys = true;             // the setting: the punch keys play punches
 bool KeyboardTypingOpen();          // src/game/typing.cpp: the on-screen keyboard takes the keys
+void TypingInject(uint8_t c);       // src/game/typing.cpp: a character as if typed (the script's "type")
 int ControllerConfig(int port);     // src/game/controls.cpp: CONFIG 1-6 as 0-5, -1 unknown
 void SetControllerConfig(int port, int config);  // src/game/controls.cpp: tests only
 uint32_t FightInputSteps();         // src/game/controls.cpp: the fight's input steps so far
@@ -74,6 +75,9 @@ constexpr float kFullRate = 2400.0f;  // counts a second at 100% sensitivity tha
 //   walk X Y              the left stick held at X, Y from now on (0 0 lets go), to close in on the other boxer
 //   log TEXT              a "kbm: script" line in the log
 //   sweep DEG0 DEG1 V MS  the mouse moves at V counts a second, its direction turning evenly from DEG0 to DEG1
+//   waitvkb               wait until the on-screen keyboard is open
+//   type TEXT             TEXT typed on the PC keyboard into the on-screen keyboard
+//   char N                the character N typed (8 Backspace, 13 Enter, 27 Escape)
 //   now                   start without waiting for a fight
 struct Command {
     std::string op;
@@ -125,7 +129,12 @@ void LoadScript() {
             char names[64] = {};
             std::sscanf(rest, "%63s %f", names, &c.ms);
             c.text = names;
-        } else if (c.op == "mode" || c.op == "config") std::sscanf(rest, "%f", &c.a);
+        } else if (c.op == "mode" || c.op == "config" || c.op == "char") std::sscanf(rest, "%f", &c.a);
+        else if (c.op == "waitvkb") {
+        } else if (c.op == "type") {
+            c.text = rest;
+            while (!c.text.empty() && (c.text.back() == '\n' || c.text.back() == '\r')) c.text.pop_back();
+        }
         else if (c.op == "log") {
             c.text = rest;
             while (!c.text.empty() && (c.text.back() == '\n' || c.text.back() == '\r')) c.text.pop_back();
@@ -229,6 +238,15 @@ void RunScript(float& dx, float& dy) {
             finished = true;
         } else if (c.op == "log") {
             LOGR("kbm: script: %s", c.text.c_str());
+            finished = true;
+        } else if (c.op == "waitvkb") {
+            finished = KeyboardTypingOpen();
+        } else if (c.op == "type") {
+            for (char ch : c.text) TypingInject(uint8_t(ch));
+            LOGR("kbm: script: typed \"%s\"", c.text.c_str());
+            finished = true;
+        } else if (c.op == "char") {
+            TypingInject(uint8_t(c.a));
             finished = true;
         }
         if (!finished) return;

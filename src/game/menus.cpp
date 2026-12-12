@@ -42,6 +42,7 @@ void AchievementsEvent(const std::string& name);  // achievements.cpp
 void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
 void TypingEvent(const std::string& name);       // typing.cpp
+void TypingFetch();                              // typing.cpp: callGF("FN2_VKBKEY") looked up
 void LanButton(int button);                      // below
 void LanRulesHost();                             // lan_rules.cpp
 bool LanRulesOpening();
@@ -120,8 +121,20 @@ const PatchV kOptions[] = {
 // constant renamed "callGF2"; callGF2 (deprecated, never called; its 224 bytes from 0x323C) becomes
 // callGF("FN2_VKBCLOSE") (constant 0x16, its Trace-only text renamed; 0x136 is "callGF"), then a branch to its end. It
 // says when it opens through display()'s callGF("FE_IsOnline"), the constant renamed FN2_VKBOPEN (the lookup below).
+// Typed keys (typing.cpp): localEventHandler (0x4F08), which every pad event reaches, began with the real keyboard's
+// path (controller 254 to realKblocalEventHandler); its 26 bytes from 0x4F24 now fetch a typed key on every event,
+// k = callGF("FN2_VKBKEY").iFlag (constants 0x03 'Using gapi' and 0x0F 'pair: ', debug traces, renamed), and call
+// realKblocalEventHandler(k, 254, k): 0 does nothing, 13 done, 8 back, 27 escape, else the character's key. Then the
+// event is handled as before.
 const PatchV kVirKB[] = {
     {0x3655, {0xa2, 0x60, 0x26}, {0x59, 0xb0, 0x60}},
+    {0x4f24,
+     {0xae, 0xf5, 0xb5, 0xfe, 0x49, 0x12, 0x9d, 0x00, 0x0e, 0x00, 0x00, 0x00, 0xae,
+      0xfa, 0xae, 0xf5, 0xa3, 0x00, 0x01, 0x1c, 0xb5, 0x03, 0xb0, 0x55, 0x76, 0x3e},
+     {0xa2, 0x03, 0x5a, 0xa3, 0x36, 0x01, 0x3d,  // callGF("FN2_VKBKEY")
+      0xa2, 0x0f, 0x4e,                          // .iFlag
+      0x4c, 0xb5, 0xfe, 0x4d, 0xb5, 0x03, 0xb0, 0x55,  // realKblocalEventHandler(k, 254, k)
+      0x59, 0x17, 0x59, 0x17, 0x59, 0x17, 0x59, 0x17}},  // nothing (PushZero, Pop)
     {0x323c, {0xa2, 0x15, 0x26, 0xa2, 0x16, 0x26},
      Body({0xa2, 0x16, 0x5a, 0xa3, 0x36, 0x01, 0x3d, 0x17,  // callGF("FN2_VKBCLOSE"), the result dropped
            0x99, 0x00, 0x00, 0x00, 0xd0, 0x00, 0x00, 0x00},  // to the end
@@ -254,6 +267,8 @@ void Edit(uint32_t big, uint32_t size) {
         ReplaceText(vkb_cst, vkb_cst_size, "SETTING PNLKEYS TO ORIGINAL Y POS\n", "callGF2");
         ReplaceText(vkb_cst, vkb_cst_size, "callGF2 is deprecated!!!!!!!", "FN2_VKBCLOSE");
         ReplaceText(vkb_cst, vkb_cst_size, "FE_IsOnline", "FN2_VKBOPEN");
+        ReplaceText(vkb_cst, vkb_cst_size, "Using gapi", "FN2_VKBKEY");
+        ReplaceText(vkb_cst, vkb_cst_size, "pair: ", "iFlag");
         LOGR("fn2: the on-screen keyboard takes the PC keyboard");
     }
     if (apt && apt_size == 205613 && cst) {
@@ -457,6 +472,19 @@ X86_FUNC(sub_00260D54) {
         fn2::AchievementsEvent(name);
         if (name == "FN2_PCMODE") fn2::PcPageEnter();
         if (name == "FN2_VKBOPEN" || name == "FN2_VKBCLOSE") fn2::TypingEvent(name);
+        if (name == "FN2_VKBKEY") {  // a typed key wanted: FE_GetAutoSaveFlag answers, its iFlag the key's code
+            fn2::TypingFetch();
+            static uint32_t own = 0;
+            if (!own) {
+                own = mem::AllocSystem(32);
+                kernel::W32(own, own + 4);
+                std::memcpy(kernel::HostPtr(own + 4), "FE_GetAutoSaveFlag", 19);
+            }
+            kernel::W32(ctx.esp + 4, own);
+            __imp__sub_00260D54(ctx, base);
+            kernel::W32(ctx.esp + 4, key);
+            return;
+        }
         if (name == "FN2_VKBOPEN") {  // the keyboard's renamed FE_IsOnline: looked up as the game's own
             static uint32_t own = 0;  // a key (a pointer to the name) and the name
             if (!own) {
