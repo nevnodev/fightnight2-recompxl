@@ -95,6 +95,7 @@ void LanRulesOut(int8_t* out);  // lan_rules.cpp
 void LanRulesIn(const int8_t* in);
 void LanRulesApply(X86Context& ctx);
 void LanRulesTick(X86Context& ctx);
+void LanRulesStart(X86Context& ctx);
 }
 extern void Speak(const char* utf8);  // access.cpp
 
@@ -1196,10 +1197,8 @@ void LanEnter(X86Context& ctx) {
     };
     const uint32_t closed = kernel::CallGuest(ctx, 0x19EDF0, {put(0, "close"), 0, put(32, "_root.gStdPopup"), 0});
     fn2::LanRulesApply(ctx);
-    const char* go = std::getenv("FN2_LAN_GO") ? std::getenv("FN2_LAN_GO") : "goPlayNow";
-    const char* in = std::getenv("FN2_LAN_IN") ? std::getenv("FN2_LAN_IN") : "_root.gMainScreen";
-    const uint32_t went = kernel::CallGuest(ctx, 0x19EDF0, {put(64, go), 0, *in ? put(128, in) : 0, 0});
-    LOGR("net: LAN: close -> %X, %s in %s -> %X", closed, go, in, went);
+    fn2::LanRulesStart(ctx);
+    LOGR("net: LAN: close -> %X", closed);
     fn2::LanMenuLinked();
     LOGR("net: LAN: the popup closed, to controller select (epoch %u frame %u)", g.epoch, g.frame);
     Speak(g.side == 0 ? "A player joined. You are player one." : "Joined the fight. You are player two.");

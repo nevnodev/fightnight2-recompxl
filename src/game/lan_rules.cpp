@@ -39,6 +39,7 @@ const char* const kKeys[22] = {"nDifficulty",  "nNumRounds",    "nRoundLength", 
                                "nCamera",      "bWidescreen",   "bCutscenes",   "bHud",          "bAutosave",
                                "bVibration",   "nLanguage"};
 constexpr int kRules = 10;
+constexpr int kHardHits = 10;  // the rules' own slot after them: the game type (the rules screen's Widescreen row, 16)
 
 std::mutex g_lock;
 bool g_open = false;     // HOST chosen: the Settings screen opens at the next title-menu frame
@@ -48,7 +49,7 @@ bool g_saved = false;    // START kept the rules: host when the title menu is ba
 int g_wait_frames = -1;  // frames until the waiting popup is asked for
 bool g_loading = false;  // FEA_LoadSettings called by us
 std::map<std::string, int> g_loaded;
-int g_rules[kRules] = {0, 0, 0, 0, 1, 0, 0, 1, 1, 1};  // the session's (the host's choice, or the host's answer)
+int g_rules[kRules + 1] = {0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0};  // the session's (the host's choice, or the host's answer)
 bool g_have_rules = false;
 std::string g_own;       // this copy's own list, put back when the session ends
 bool g_restore = false;
@@ -91,6 +92,11 @@ std::string Summary(const int* r) {
     static const int kRounds[] = {4, 6, 8, 10, 12, 15};
     const int rounds = kRounds[std::clamp(r[1], 0, 5)];
     const int minutes = std::clamp(r[2], 0, 2) + 1;
+    if (r[kHardHits]) {
+        std::string s = "HARD HITS";
+        s += r[7] ? ", CUTMAN ON" : ", CUTMAN OFF";
+        return s;
+    }
     std::string s = std::to_string(rounds) + " ROUNDS OF " + std::to_string(minutes) + (minutes == 1 ? " MINUTE" : " MINUTES");
     s += r[4] ? ", THREE KNOCKDOWN RULE ON" : ", THREE KNOCKDOWN RULE OFF";
     s += r[7] ? ", CUTMAN ON" : ", CUTMAN OFF";
@@ -121,6 +127,11 @@ bool LanRulesMode() {
 // pc_page.cpp's hooks: a value FEA_LoadSettings adds to its reply (number or bool, through a pointer)
 void LanRulesValue(const std::string& key, uint32_t ptr, bool is_bool) {
     std::lock_guard<std::mutex> hold(g_lock);
+    // the rules screen's game type row is Widescreen's: its value ours while the screen loads
+    if ((g_mode || (g_open && g_asked)) && !g_loading && key == "bWidescreen") {
+        kernel::W32(ptr, uint32_t(g_rules[kHardHits]));
+        return;
+    }
     if (!g_loading) return;
     g_loaded[key] = is_bool ? int(kernel::G<uint8_t>(ptr) != 0) : int32_t(kernel::R32(ptr));
 }
@@ -131,8 +142,10 @@ bool LanRulesSave(const std::string& text) {
     if (!g_mode) return false;
     const size_t eq = text.find('=');
     size_t p = eq == std::string::npos ? 0 : eq + 1;
-    for (int i = 0; i < kRules && p <= text.size(); i++) {
-        g_rules[i] = std::atoi(text.c_str() + p);
+    for (int i = 0; i < 22 && p <= text.size(); i++) {
+        const int v = std::atoi(text.c_str() + p);
+        if (i < kRules) g_rules[i] = v;
+        if (i == 16) g_rules[kHardHits] = v != 0;
         const size_t c = text.find(',', p);
         if (c == std::string::npos) break;
         p = c + 1;
@@ -160,11 +173,11 @@ void LanRulesScreen(const std::string& screen) {
 // the host's rules for its answer; the joiner's from it
 void LanRulesOut(int8_t* out) {
     std::lock_guard<std::mutex> hold(g_lock);
-    for (int i = 0; i < kRules; i++) out[i] = int8_t(g_rules[i]);
+    for (int i = 0; i <= kRules; i++) out[i] = int8_t(g_rules[i]);
 }
 void LanRulesIn(const int8_t* in) {
     std::lock_guard<std::mutex> hold(g_lock);
-    for (int i = 0; i < kRules; i++) g_rules[i] = in[i];
+    for (int i = 0; i <= kRules; i++) g_rules[i] = in[i];
     g_have_rules = true;
 }
 std::string LanRulesText() {
@@ -216,6 +229,23 @@ void LanRulesApply(X86Context& ctx) {
              now == mixed ? "in place" : ("the game now has " + now).c_str());
     }
     Speak(("Rules: " + summary + ".").c_str());
+}
+
+// the session's first frame, after the rules: Play Now's controller select, or Hard Hits'
+void LanRulesStart(X86Context& ctx) {
+    bool hard;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        hard = g_rules[kHardHits] != 0;
+    }
+    if (hard) {
+        CallAS(ctx, "clear", "_root.gMainScreen.m_mainMenu", {});
+        const uint32_t r = CallAS(ctx, "changeMainScreen", "_root.gSM", {"screensfe/hhcontrollerselect"});
+        LOGR("net: LAN: Hard Hits' controller select -> %X", r);
+    } else {
+        const uint32_t r = CallAS(ctx, "goPlayNow", "_root.gMainScreen", {});
+        LOGR("net: LAN: goPlayNow -> %X", r);
+    }
 }
 
 // a session ended: our own values back at the next title-menu frame

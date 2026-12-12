@@ -129,10 +129,11 @@ const PatchV kVirKB[] = {
 };
 
 // Settings as the LAN rules screen (lan_rules.cpp): initGUI adds its rows one by one. Difficulty's addItem (0x9370,
-// for the computer boxer only) becomes pushes and pops, and from the audio rows on (0x93E6: if PLATFORM == "XBOX" ...)
-// a branch goes to the panel's start (0x94AB), so only the fight rules are rows
+// for the computer boxer only) adds the Widescreen row instead (its constant 0x34), relabelled GAME TYPE with
+// REGULAR / HARD HITS; from the audio rows on (0x93E6: if PLATFORM == "XBOX" ...) a branch goes to the panel's start
+// (0x94AB), so the rows are the game type and the fight rules
 const PatchV kLanRules[] = {
-    {0x9370, {0xae, 0x20, 0x5a, 0xae, 0x91, 0xb2, 0x92}, {0xae, 0x20, 0x17, 0x5a, 0x17, 0x5a, 0x17}},
+    {0x9370, {0xae, 0x20, 0x5a, 0xae, 0x91, 0xb2, 0x92}, {0xae, 0x34, 0x5a, 0xae, 0x91, 0xb2, 0x92}},
     {0x93e6, {0xae, 0x67, 0xa2, 0x68, 0x49, 0x12}, {0x99, 0x00, 0xbf, 0x00, 0x00, 0x00}},
 };
 
@@ -272,9 +273,13 @@ void Edit(uint32_t big, uint32_t size) {
         }
     }
     if (settings) fn2::PcPageLoaded(settings);
-    if (set_apt && set_apt_size == 46005 && fn2::LanRulesOpening() &&
-        ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen"))
-        LOGR("fn2: the LAN rules screen shows only the fight rules");
+    if (set_apt && set_apt_size == 46005 && settings && fn2::LanRulesOpening() &&
+        ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen")) {
+        PointText(settings, 285, "$FN2GT");  // the Widescreen row: label, OFF, ON
+        PointText(settings, 294, "$FN2GT0");
+        PointText(settings, 295, "$FN2GT1");
+        LOGR("fn2: the LAN rules screen shows the game type and the fight rules");
+    }
     if (opt && opt_size == 135960 && opt_cst && ApplyV(opt, kOptions, std::size(kOptions), "Options")) {
         ReplaceText(opt_cst, opt_cst_size, "m_rightAnalogBtn", "B,40,PC SETUP");
         ReplaceText(opt_cst, opt_cst_size, "XXXXXXXXXXXXX SETTINGS XXXXXXXXXXXXXXXX", "CIRCLE");
@@ -399,11 +404,14 @@ bool LanPopup() {
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
-    if (!std::strcmp(id, "$FN2LAN")) {  // the sixth title row
-        static uint32_t row = 0;
-        if (!row) row = OurText("LAN PLAY");
+    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "LAN PLAY"  // the sixth title row
+                       : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
+                       : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
+                       : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"
+                                                     : nullptr;
+    if (ours) {
         const uint32_t own = kernel::R32(obj + 0x54);
-        kernel::W32(obj + 0x54, row);
+        kernel::W32(obj + 0x54, OurText(ours));
         return own;
     }
     if (std::strncmp(id, "$FN2POP", 7) || id[7] < '0' || id[7] > '3' || id[8]) return 0;
