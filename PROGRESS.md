@@ -22,6 +22,16 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - v1.2: LAN play, the Mac build, keyboard and mouse (work in progress)
+
+- main fast-forwarded to kbm-input 0712203 (lan-netplay acd69da merged in). The package drops the FN2Access add-on
+  (the built-in reader replaced it; a version.dll beside the exe takes the reading over) and now holds
+  nvdaControllerClient64.dll, which the built-in reader speaks through.
+- Checked on two PC copies of 0712203: LAN PLAY / QUIT, host with the rules screen, join, corner, boxer and venue select
+  in step, a fight run 2 minutes in step (waited 0 ms). The drift check's "desync" at each epoch's start is the pads
+  block (0x39CE90) alone, a constant difference all fight, as on the Mac and in the PC-Mac test before the merge: a
+  per-machine field in it, not a game difference. Next: find that field and leave it out of the hash.
+
 ### 2026-12-12 - Haymakers wind up fully; comma by message; EA Extras' tutorial movies play
 - Haymakers: the stick recognizer (0x124BB) keeps a wind-up float at the input slot's +0x6C, 0 to 1: how far the stick
   went back from where it came into the punch's zone, against the punch table's +0x10 (0x200, 45 degrees). Space's old
