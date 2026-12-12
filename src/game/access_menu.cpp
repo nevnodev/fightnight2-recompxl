@@ -11,6 +11,10 @@
 // - Popups (such as "SAVE SETTINGS NOW?" with YES and NO) draw their text without a screen change or a cursor sound.
 #include "game/access.h"
 
+namespace fn2 {
+bool LanRulesMode();  // lan_rules.cpp: the Settings screen is the LAN rules screen
+}
+
 #define MAX_TEXT 512
 #define MAX_LABELS 64
 #define MAX_BATCH 64
@@ -1177,7 +1181,10 @@ void MenuOnText(const char* id, const char* text_in) {
         if (!g_screen_spoken && !g_desc_screen && !PlainId(id)) {
             if (lstrlenA(g_scr_info) < (int)sizeof(g_scr_info) - MAX_TEXT) Append(g_scr_info, sizeof g_scr_info, ". ", text);
         } else if (!g_screen_spoken && !g_desc_screen && lstrcmpiA(text, g_title)) {
-            wsprintfA(say, "%s. %s", g_title, text);
+            // the LAN rules screen draws its rows' labels in the movie's order, not the panel's: its first row (GAME
+            // TYPE) is said by the highlight that follows, so only the screen's name here
+            if (fn2::LanRulesMode()) lstrcpynA(say, "LAN rules", sizeof say);
+            else wsprintfA(say, "%s. %s", g_title, text);
             if (g_scr_info[0]) Append(say, sizeof say, ". ", g_scr_info);
             Copy(g_focus, text);
             g_screen_spoken = 1;
