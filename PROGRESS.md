@@ -19,6 +19,32 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - LAN play: bad networks, adaptive input delay, a resync that is not safe yet
+- FN2_NET_LOSS=percent and FN2_NET_LAG=ms make the sender drop and hold packets, to test a bad network on one PC.
+  Lockstep never parts over loss (each packet repeats the last 8 frames of input), it waits. 10% loss alone or 40 ms
+  lag alone ran at full speed; both together ran at a third of it with 3 frames of input delay.
+- The input delay is now picked at each bell by side 0 from the measured round trip (packets carry send and echo
+  times; the 90th percentile of the last 200, halved, plus 30 ms, in 20 ms frames, plus one; 2 to 15) and handed to
+  side 1 with the random state. FN2_NET_DELAY still fixes it. With 10% loss and 40 ms lag: delay 6, full speed, in step.
+- Round 2's start still parted by 2 to 4 frames in 2 runs of about 8 (once with loss and lag, once without). Traced:
+  the round start is 0x2EAF0 seeing the between-rounds scene end (0x148CF0 ticks a scripted scene, 0x1483C0 steps it,
+  an event 0x145020 calls 0x146560 to end it). In the runs that stayed in step the scene began and ended on the same
+  frame on both sides. FN2_NET_TRACE now logs "net: scene" (state, steps) and "net: flow" lines with guest stacks, to
+  catch what differs in a failing run.
+- Resync after a desync (FN2_NET_RESYNC=1, off): side 0 picks a frame both reach, side 1 sends a 64-bit hash of each
+  guest page (user range and the console's 64 MB, not stacks or the kernel's megabyte) over TCP on the same port, side
+  0 sends back what differs. FN2_NET_POKE=frame spoils a fight random stream on side 1 to test it. Three tries, all
+  crashed the copy on the streaming thread (thread 2C, 0x23AB14) right after, because 135 to 770 pages differ between
+  the two copies even when in step (drawing, sound, streaming):
+  1. every page apart: 437 pages in 70 ms, then the streaming thread read a torn pointer;
+  2. leaving out pages seen apart in a survey while in step: the random streams share a page with stream 0
+     (presentation, always apart), so the fight never matched again, and repeated resyncs ended in a crash;
+  3. leaving out only the words seen apart in surveys (frames 300 and 3000; 202,000 words): 5,492 words still
+     copied, the streaming thread crashed again.
+  Per the three-attempt rule this stops here. Ideas for later: pause the other guest threads and leave whole heap
+  blocks of the streaming and sound code alone (from their allocation calls), or copy only the fight's objects.
+- Next: catch a failing round start with the scene trace, the button-skip test, the menu entry.
+
 ### 2026-12-12 - LAN play: a whole fight in step
 - The task runner's pass count (0x37FE34, 0x14C920) came out of the load one apart on the two sides (seen at the bell
   with FN2_NET_TRACE: everything else equal). Its parity picks work in 0x126C40, so the sides later parted at the

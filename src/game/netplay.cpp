@@ -24,6 +24,8 @@
 
 #include <algorithm>
 #include <array>
+#include <vector>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
@@ -38,6 +40,7 @@
 #include "core/input.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
+#include "kernel/memory.h"
 #include "xdk/hle.h"
 
 namespace fn2::net {
@@ -66,6 +69,12 @@ struct Packet {
     uint32_t hash_frame;   // a frame of this epoch and the hash of the state it started from
     uint32_t hash;
     uint32_t rng[kRng];  // side 0: its random state as this epoch began
+    uint32_t epoch_delay;  // side 0: the input delay of this epoch, from the round trip time
+    uint32_t sent_ms;      // the sender's clock, and the last of ours it had and how long ago: the round trip
+    uint32_t echo_ms;
+    uint32_t echo_age;
+    uint32_t resync_want;  // side 1: the number of the resync it wants (it found this epoch parted), 0: none
+    uint32_t resync_epoch, resync_frame;  // side 0: both copy its memory at the start of that frame
     In in[kResend];      // frame - kResend + 1 .. frame
 };
 
@@ -91,7 +100,23 @@ struct State {
     bool desynced = false;          // in this epoch
     uint32_t desync_epoch = 0;      // the last epoch a desync was reported in
     uint32_t my_rng[kRng] = {};
+    uint32_t my_epoch_delay = 0;
+    std::map<uint32_t, uint32_t> their_delay;  // epoch -> side 0's delay for it
+    uint32_t echo_ms = 0;                      // the newest sent_ms of theirs, and when it came
+    std::chrono::steady_clock::time_point echo_at{};
+    std::deque<uint32_t> rtt;                  // the last 200 round trips, in ms
     std::map<uint32_t, std::array<uint32_t, kRng>> their_rng;  // epoch -> side 0's state as it began
+    SOCKET listen_sock = INVALID_SOCKET;     // side 0: TCP on the same port, for a resync's pages
+    uint32_t resync_want = 0;                // side 1: the number of the resync it asks for
+    uint32_t resync_epoch = 0, resync_frame = 0;  // the agreed one, 0: none
+    uint32_t resyncs = 0;
+    // FN2_NET_RESYNC=1: mend a desync by copying side 0's memory, less what differs while in step (learnt by a
+    // survey every minute). Experimental and off: the streaming thread still crashed after one (see PROGRESS.md)
+    bool resync_on = false;
+    int poke_frame = 0;                      // FN2_NET_POKE=frame: side 1 spoils its state there, to test resyncs
+    int survey_frame = 0;                    // FN2_NET_SURVEY=frame: a resync there that only lists the pages apart
+    std::map<uint32_t, std::array<uint32_t, 32>> noise;  // side 0: guest page -> its words found apart while in step
+    uint32_t noise_words = 0;
 } g;
 
 thread_local bool t_in_frame = false;   // inside the game's pad update: the pads read are this frame's
@@ -132,6 +157,17 @@ void Init() {
     g.peer.sin_family = AF_INET;
     g.peer.sin_port = htons(uint16_t(peer_port));
     inet_pton(AF_INET, ip, &g.peer.sin_addr);
+    g.resync_on = EnvOn("FN2_NET_RESYNC");
+    if (g.side == 0 && g.resync_on) {  // a resync's pages come over TCP: the same port number
+        g.listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (bind(g.listen_sock, (sockaddr*)&me, sizeof me) || listen(g.listen_sock, 1)) {
+            LOGR("net: cannot listen on TCP port %u (%d): no resyncs", local, WSAGetLastError());
+            closesocket(g.listen_sock);
+            g.listen_sock = INVALID_SOCKET;
+        }
+    }
+    if (const char* p = std::getenv("FN2_NET_POKE")) g.poke_frame = std::atoi(p);
+    if (const char* p = std::getenv("FN2_NET_SURVEY")) g.survey_frame = std::atoi(p);
     g.on = true;
     LOGR("net: side %d, port %u, peer %s:%u, delay %d frames", g.side, local, ip, peer_port, g.delay);
 }
@@ -214,7 +250,13 @@ void ToPad(const In& i, input::Pad& p) {
     p.lx = i.lx, p.ly = i.ly, p.rx = i.rx, p.ry = i.ry;
 }
 
-void Send(uint32_t hash) {
+uint32_t NowMs() {
+    static const auto start = std::chrono::steady_clock::now();
+    return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+// inputs false: a packet without input (while waiting for the other side's state, our delay may still change)
+void Send(uint32_t hash, bool inputs = true) {
     Packet pk{};
     pk.magic = kMagic;
     pk.epoch = g.epoch;
@@ -223,11 +265,47 @@ void Send(uint32_t hash) {
     pk.hash_frame = hash ? g.frame : 0;  // 0: no hash yet
     pk.hash = hash;
     std::memcpy(pk.rng, g.my_rng, sizeof pk.rng);
+    pk.epoch_delay = g.my_epoch_delay;
+    pk.sent_ms = NowMs();
+    pk.echo_ms = g.echo_ms;
+    pk.echo_age = g.echo_ms ? uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now() - g.echo_at).count())
+                            : 0;
+    if (!inputs) pk.frame = 0;
+    pk.resync_want = g.resync_want;
+    pk.resync_epoch = g.resync_epoch;
+    pk.resync_frame = g.resync_frame;
     for (int k = 0; k < kResend; k++) {
         auto it = g.mine.find(pk.frame - (kResend - 1) + k);
         if (it != g.mine.end()) pk.in[k] = it->second;
     }
-    sendto(g.sock, (const char*)&pk, sizeof pk, 0, (const sockaddr*)&g.peer, sizeof g.peer);
+    // FN2_NET_LOSS=percent of packets dropped, FN2_NET_LAG=ms each packet is held: a bad network, for tests
+    static const int loss = std::getenv("FN2_NET_LOSS") ? std::atoi(std::getenv("FN2_NET_LOSS")) : 0;
+    static const int lag = std::getenv("FN2_NET_LAG") ? std::atoi(std::getenv("FN2_NET_LAG")) : 0;
+    static std::deque<std::pair<std::chrono::steady_clock::time_point, Packet>> held;
+    static uint32_t lcg = 12345;  // the host's own, never the game's random streams
+    const auto now = std::chrono::steady_clock::now();
+    lcg = lcg * 1103515245u + 12345u;
+    if (loss > 0 && int((lcg >> 16) % 100) < loss) {
+        // dropped
+    } else if (lag > 0) {
+        held.emplace_back(now + std::chrono::milliseconds(lag), pk);
+    } else {
+        sendto(g.sock, (const char*)&pk, sizeof pk, 0, (const sockaddr*)&g.peer, sizeof g.peer);
+    }
+    while (!held.empty() && held.front().first <= now) {
+        sendto(g.sock, (const char*)&held.front().second, sizeof(Packet), 0, (const sockaddr*)&g.peer, sizeof g.peer);
+        held.pop_front();
+    }
+}
+
+// side 0: both sides stop at a frame neither has reached (side 1 runs at most the delay ahead of our input, and
+// every packet from now on names it), and copy our memory there
+void ScheduleResync() {
+    if (g.listen_sock == INVALID_SOCKET) return;
+    g.resync_epoch = g.epoch;
+    g.resync_frame = g.frame + 2 * uint32_t(g.delay) + 4;
+    LOGR("net: resync set for epoch %u frame %u (we are at %u)", g.resync_epoch, g.resync_frame, g.frame);
 }
 
 void Receive() {
@@ -238,16 +316,34 @@ void Receive() {
         if (pk.epoch > 1) g.their_closed[pk.epoch - 1] = pk.prev_closed;
         if (pk.epoch > g.their_epoch) g.their_epoch = pk.epoch, g.their_newest = 0;
         if (pk.epoch == g.their_epoch) g.their_newest = std::max(g.their_newest, pk.frame);
-        for (int k = 0; k < kResend; k++) {
+        for (int k = 0; pk.frame && k < kResend; k++) {
             const int64_t f = int64_t(pk.frame) - (kResend - 1) + k;
             if (f >= 1) g.theirs.emplace(Key(pk.epoch, uint32_t(f)), pk.in[k]);
+        }
+        if (pk.sent_ms != g.echo_ms) g.echo_ms = pk.sent_ms, g.echo_at = std::chrono::steady_clock::now();
+        if (pk.echo_ms) {
+            const uint32_t rtt = NowMs() - pk.echo_ms - pk.echo_age;
+            if (rtt < 5000) {
+                g.rtt.push_back(rtt);
+                if (g.rtt.size() > 200) g.rtt.pop_front();
+            }
         }
         if (pk.epoch > 1) {
             std::array<uint32_t, kRng> r;
             std::memcpy(r.data(), pk.rng, sizeof pk.rng);
-            g.their_rng.emplace(pk.epoch, r);
+            if (pk.epoch_delay) {
+                g.their_rng.emplace(pk.epoch, r);
+                g.their_delay.emplace(pk.epoch, pk.epoch_delay);
+            }
         }
         if (pk.hash_frame) g.their_hash[Key(pk.epoch, pk.hash_frame)] = pk.hash;
+        if (g.side == 0 && pk.resync_want > g.resyncs && pk.epoch == g.epoch && g.epoch % 2 == 0 && !g.resync_frame)
+            ScheduleResync();
+        if (g.side == 1 && pk.resync_frame && pk.resync_epoch == g.epoch && pk.resync_frame > g.frame &&
+            !g.resync_frame) {
+            g.resync_epoch = pk.resync_epoch, g.resync_frame = pk.resync_frame;
+            LOGR("net: resync agreed at epoch %u frame %u (we are at %u)", g.resync_epoch, g.resync_frame, g.frame);
+        }
     }
 }
 
@@ -265,6 +361,11 @@ void CheckHashes() {
             LOGR("net: desync at epoch %u frame %u: ours %08X, theirs %08X", uint32_t(it->first >> 32),
                  uint32_t(it->first), mine->second, it->second);
             DumpTrace();
+            if (epoch == g.epoch && epoch % 2 == 0) {  // a fight (the menus' loads part harmlessly)
+                if (!g.resync_on) {
+                } else if (g.side == 1) g.resync_want = g.resyncs + 1;
+                else if (!g.resync_frame) ScheduleResync();
+            }
         }
         g.my_hash.erase(mine);
         it = g.their_hash.erase(it);
@@ -310,6 +411,171 @@ void FlushDraws() {
     g_draws.clear();
 }
 
+// a resync: side 1 sends a hash of each guest page it has (the title's memory: the user range and the console's
+// 64 MB, not the stacks, the kernel's first megabyte or the host's buffers), side 0 sends back each page of its own
+// that differs, over TCP. Both game threads stand at the start of the same frame.
+bool SendAll(SOCKET s, const void* p, size_t n) {
+    const char* c = (const char*)p;
+    while (n) {
+        const int k = send(s, c, int(std::min<size_t>(n, 1 << 20)), 0);
+        if (k <= 0) return false;
+        c += k, n -= size_t(k);
+    }
+    return true;
+}
+bool RecvAll(SOCKET s, void* p, size_t n) {
+    char* c = (char*)p;
+    while (n) {
+        const int k = recv(s, c, int(std::min<size_t>(n, 1 << 20)), 0);
+        if (k <= 0) return false;
+        c += k, n -= size_t(k);
+    }
+    return true;
+}
+uint64_t PageHash(uint32_t va) {
+    const uint64_t* w = (const uint64_t*)kernel::HostPtr(va);
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (uint32_t i = 0; i < mem::kPage / 8; i++) h = (h ^ w[i]) * 0x100000001B3ull + (h >> 29);
+    return h;
+}
+template <class F>
+void ForEachPage(F f) {
+    for (uint32_t va = mem::kUserLow; va < mem::kUserHigh; va += mem::kPage)
+        if (mem::IsCommitted(va)) f(va);
+    for (uint32_t va = mem::kContiguousBase + mem::kKernelDataSize; va < mem::kContiguousBase + mem::kPhysicalSize;
+         va += mem::kPage)
+        f(va);
+}
+struct PageEntry {
+    uint32_t va;
+    uint32_t pad;
+    uint64_t hash;
+};
+
+void Resync(bool dry) {
+    const auto start = std::chrono::steady_clock::now();
+    SOCKET s = INVALID_SOCKET;
+    if (g.side == 0) {
+        fd_set fs;
+        FD_ZERO(&fs);
+        FD_SET(g.listen_sock, &fs);
+        timeval tv{15, 0};
+        if (select(0, &fs, nullptr, nullptr, &tv) == 1) s = accept(g.listen_sock, nullptr, nullptr);
+    } else {
+        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(15)) {
+            s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (!connect(s, (const sockaddr*)&g.peer, sizeof g.peer)) break;
+            closesocket(s);
+            s = INVALID_SOCKET;
+            Sleep(20);
+        }
+    }
+    if (s == INVALID_SOCKET) {
+        LOGR("net: resync at epoch %u frame %u: no TCP connection to the other side", g.epoch, g.frame);
+        return;
+    }
+    u_long blocking = 0;
+    ioctlsocket(s, FIONBIO, &blocking);
+    int one = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof one);
+    uint32_t sent_pages = 0, total = 0;
+    bool ok = true;
+    uint32_t words = 0;
+    if (g.side == 1) {
+        std::vector<PageEntry> list;
+        ForEachPage([&](uint32_t va) { list.push_back({va, 0, PageHash(va)}); });
+        const uint32_t n = uint32_t(list.size());
+        ok = SendAll(s, &n, 4) && SendAll(s, list.data(), list.size() * sizeof(PageEntry));
+        total = n;
+        std::vector<uint32_t> page(mem::kPage / 4), asked;
+        std::array<uint32_t, 32> mask;
+        for (;;) {
+            uint32_t va = 0;
+            if (!ok || !RecvAll(s, &va, 4)) {
+                ok = false;
+                break;
+            }
+            if (va == 0) break;
+            if (dry) {  // a survey: side 0 wants this page as we have it
+                asked.push_back(va);
+                continue;
+            }
+            if (!RecvAll(s, page.data(), mem::kPage) || !RecvAll(s, mask.data(), sizeof mask)) {
+                ok = false;
+                break;
+            }
+            if (!mem::IsCommitted(va)) mem::Commit(va, mem::kPage);
+            uint32_t* w = (uint32_t*)kernel::HostPtr(va);
+            for (uint32_t i = 0; i < mem::kPage / 4; i++)
+                if (!(mask[i >> 5] >> (i & 31) & 1) && w[i] != page[i]) w[i] = page[i], words++;
+            sent_pages++;
+        }
+        for (uint32_t va : asked) ok = ok && SendAll(s, kernel::HostPtr(va), mem::kPage);
+        if (dry) sent_pages = uint32_t(asked.size());
+        char c;
+        recv(s, &c, 1, 0);  // side 0 closes once it has it all
+    } else {
+        uint32_t n = 0;
+        ok = RecvAll(s, &n, 4) && n < (1u << 22);
+        std::vector<PageEntry> list(ok ? n : 0);
+        ok = ok && RecvAll(s, list.data(), list.size() * sizeof(PageEntry));
+        std::map<uint32_t, uint64_t> theirs;
+        for (auto& e : list) theirs[e.va] = e.hash;
+        std::vector<uint32_t> asked;
+        static const std::array<uint32_t, 32> kNone{};
+        ForEachPage([&](uint32_t va) {
+            total++;
+            auto it = theirs.find(va);
+            if (!ok || (it != theirs.end() && it->second == PageHash(va))) return;
+            if (dry) {
+                asked.push_back(va);
+                ok = SendAll(s, &va, 4);
+                return;
+            }
+            // the words found apart while in step are the game's own (drawing, sound, streaming: other threads and
+            // timing), not the fight's: never copied, which would pull the ground from under those threads
+            auto m = g.noise.find(va);
+            ok = SendAll(s, &va, 4) && SendAll(s, kernel::HostPtr(va), mem::kPage) &&
+                 SendAll(s, (m != g.noise.end() ? m->second : kNone).data(), sizeof kNone);
+            sent_pages++;
+        });
+        const uint32_t end = 0;
+        ok = ok && SendAll(s, &end, 4);
+        std::vector<uint32_t> page(mem::kPage / 4);
+        for (uint32_t va : asked) {
+            if (!ok || !RecvAll(s, page.data(), mem::kPage)) {
+                ok = false;
+                break;
+            }
+            sent_pages++;
+            if (g.desynced) continue;
+            const uint32_t* w = (const uint32_t*)kernel::HostPtr(va);
+            for (uint32_t i = 0; i < mem::kPage / 4; i++) {
+                if (w[i] == page[i]) continue;
+                auto& m = g.noise[va];
+                if (!(m[i >> 5] >> (i & 31) & 1)) m[i >> 5] |= 1u << (i & 31), g.noise_words++, words++;
+            }
+        }
+    }
+    closesocket(s);
+    if (dry) {
+        LOGR("net: survey at epoch %u frame %u: %u of %u pages apart%s, %u new words apart, %u in all, in %lld ms",
+             g.epoch, g.frame, sent_pages, total, g.desynced ? " (desynced: not counted)" : "", words, g.noise_words,
+             (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+        return;
+    }
+    g.resyncs++;
+    LOGR("net: resync %u at epoch %u frame %u %s: %u of %u pages apart (%u words copied) in %lld ms", g.resyncs, g.epoch,
+         g.frame, ok ? "done" : "FAILED", sent_pages, total, words,
+         (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+    // hashes from before it mean nothing now; a later parting is reported (and mended) again
+    g.my_hash.clear();
+    g.their_hash.clear();
+    g.desynced = false;
+    g.desync_epoch = 0;
+    g.resync_want = 0;
+}
+
 // the game's pad update starts a frame; poller 1 the menus', 2 the fight's
 void Step(int poller) {
     FlushDraws();
@@ -339,6 +605,7 @@ void Step(int poller) {
              time ? "a fight starts" : "the fight ends", g.epoch + 1);
         g.epoch++;
         g.frame = 0;
+        g.resync_want = 0;
         g.mine.clear();
     }
     g.poller = poller;
@@ -348,12 +615,27 @@ void Step(int poller) {
     if (g.frame == 1 && g.epoch > 1) {
         if (g.side == 0) {
             for (int k = 0; k < kRng; k++) g.my_rng[k] = kernel::R32(kRngAt[k]);
+            // the input delay: half the round trip at its recent peak, plus 30 ms for a lost packet's resend, in 20 ms
+            // frames, and one more; FN2_NET_DELAY set fixes it
+            // (the 90th percentile of the last 200: a load holds packets in the socket and makes a few look slow)
+            int d = g.delay;
+            double p90 = -1;
+            if (!g.rtt.empty()) {
+                std::vector<uint32_t> v(g.rtt.begin(), g.rtt.end());
+                std::sort(v.begin(), v.end());
+                p90 = v[v.size() * 9 / 10];
+            }
+            if (!std::getenv("FN2_NET_DELAY") && p90 >= 0) d = std::clamp(int(std::ceil((p90 / 2 + 30) / 20.0)) + 1, 2, 15);
+            g.delay = d;
+            g.my_epoch_delay = uint32_t(d);
+            LOGR("net: epoch %u: round trip %.0f ms (90th percentile of %zu), input delay %d frames", g.epoch, p90,
+                 g.rtt.size(), d);
         } else {
             auto last_note = std::chrono::steady_clock::now();
             auto last_send = last_note - std::chrono::seconds(1);
             while (!g.their_rng.count(g.epoch)) {
                 const auto now = std::chrono::steady_clock::now();
-                if (now - last_send >= std::chrono::milliseconds(4)) Send(0), last_send = now;
+                if (now - last_send >= std::chrono::milliseconds(4)) Send(0, false), last_send = now;
                 Receive();
                 if (now - last_note >= std::chrono::seconds(5)) {
                     LOGR("net: epoch %u waits for the other side's random state", g.epoch);
@@ -364,9 +646,25 @@ void Step(int poller) {
             const auto& r = g.their_rng[g.epoch];
             int changed = 0;
             for (int k = 0; k < kRng; k++) changed += kernel::R32(kRngAt[k]) != r[k], kernel::W32(kRngAt[k], r[k]);
-            LOGR("net: epoch %u takes the other side's random state (%d of %d differed)", g.epoch, changed, kRng);
+            g.delay = int(g.their_delay[g.epoch]);
+            LOGR("net: epoch %u takes the other side's random state (%d of %d differed), input delay %d frames",
+                 g.epoch, changed, kRng, g.delay);
         }
         g.desynced = false;
+    }
+    if (g.resync_frame && g.resync_epoch != g.epoch) g.resync_frame = 0;  // a new epoch hands over its state anyway
+    if (g.resync_frame && g.frame == g.resync_frame) {
+        Resync(false);
+        g.resync_frame = 0;
+    }
+    // a survey: in a fight, a little after the bell and every minute, the pages apart while in step; both sides
+    // stop for it at the same frame
+    if (g.resync_on && g.epoch % 2 == 0 && !g.resync_frame &&
+        (g.frame == 300 || g.frame % 3000 == 0 || (g.survey_frame && g.frame == uint32_t(g.survey_frame))))
+        Resync(true);
+    if (g.poke_frame && g.side == 1 && g.epoch == 2 && g.frame == uint32_t(g.poke_frame)) {
+        kernel::W32(0x351FB8, kernel::R32(0x351FB8) ^ 0x5A5A5A5A);  // a fight random stream, spoilt
+        LOGR("net: FN2_NET_POKE: spoilt random stream 1 at epoch 2 frame %u", g.frame);
     }
     const uint32_t hash = StateHash();
     // an epoch's first frames still hold the frame before it, which differs: compared from the frame after the delay
@@ -428,15 +726,48 @@ void NetPad(int port, input::Pad& pad) {
 }
 
 void NoteDraw(uint32_t fn, uint32_t ret) { CountDraw(fn, ret); }
-void NoteFlow(uint32_t obj) {
+std::string GuestStack(uint32_t esp) {
+    std::string s;
+    char b[16];
+    for (uint32_t at = esp; at < esp + 0x400 && (at & 0xFFFF) != 0; at += 4) {  // not past the stack's 64 KB
+        const uint32_t v = kernel::R32(at);
+        if (v >= 0x11000 && v < 0x2C4000 && *(const uint8_t*)kernel::HostPtr(v - 5) == 0xE8) {
+            std::snprintf(b, sizeof b, " %X", v);
+            s += b;
+        }
+    }
+    return s;
+}
+
+// FN2_NET_TRACE: a scripted scene told to end (0x146560 sets its +0x6C; 0x1483C0 then ends it), and from where
+void NoteSceneEnd(uint32_t obj, uint32_t esp) {
+    if (!TraceOn()) return;
+    LOGR("net: scene %08X told to end at e %u f %u, stack%s", obj, g.epoch, g.frame, GuestStack(esp).c_str());
+}
+
+// FN2_NET_TRACE: a scripted scene's tick (0x148CF0): its state +0x4C/+0x50, step +0x54 of [+0x40]+8, waits +0x1B4/+0x1B8
+void NoteScene(uint32_t obj) {
+    if (!TraceOn() || !obj) return;
+    static std::map<uint32_t, std::array<uint32_t, 5>> seen;
+    const uint32_t list = kernel::R32(obj + 0x40);
+    const std::array<uint32_t, 5> now{kernel::R32(obj + 0x4C), kernel::R32(obj + 0x50), kernel::R32(obj + 0x1B4),
+                                       kernel::R32(obj + 0x1B8), list ? kernel::R32(list + 8) : 0};
+    auto& was = seen[obj];
+    if (was == now) return;
+    was = now;
+    LOGR("net: scene %08X state %d next %d wait %X count %d steps %d at step %d, e %u f %u", obj, int32_t(now[0]),
+         int32_t(now[1]), now[2], int32_t(now[3]), int32_t(now[4]), int32_t(kernel::R32(obj + 0x54)), g.epoch, g.frame);
+}
+
+void NoteFlow(uint32_t obj, uint32_t esp) {
     if (!TraceOn() || !obj) return;
     static uint32_t last[4];
     const uint32_t mgr = kernel::R32(0x37FCC4);
     const uint32_t now[4] = {obj, kernel::R32(obj + 0x24), kernel::R32(obj + 0x28),
                              mgr ? uint32_t(*(const uint8_t*)kernel::HostPtr(mgr + 0x1D6)) : 0xFFu};
     if (std::memcmp(now, last, sizeof now)) {
-        LOGR("net: flow %08X state %d sub %d busy %u at e %u f %u", now[0], int32_t(now[1]), int32_t(now[2]), now[3],
-              g.epoch, g.frame);
+        LOGR("net: flow %08X state %d sub %d busy %u at e %u f %u, message %d, stack%s", now[0], int32_t(now[1]),
+             int32_t(now[2]), now[3], g.epoch, g.frame, int32_t(kernel::R32(esp + 4)), GuestStack(esp).c_str());
         std::memcpy(last, now, sizeof now);
     }
 }
@@ -702,10 +1033,30 @@ X86_FUNC(sub_0010C4B0) {
 // FN2_NET_TRACE: the round flow's state machine (0x2EAF0, this +0x24 and +0x28; it starts the round when +0x28 is 4
 // and 0x163CF0 agrees), logged as it changes
 namespace fn2::net {
-void NoteFlow(uint32_t obj);
+void NoteFlow(uint32_t obj, uint32_t esp);
 }
 X86_EXTERN_FUNC(__imp__sub_0002EAF0);
 X86_FUNC(sub_0002EAF0) {
-    if (fn2::net::On()) fn2::net::NoteFlow(ctx.ecx);
+    const uint32_t obj = ctx.ecx, esp = ctx.esp;
     __imp__sub_0002EAF0(ctx, base);
+    if (fn2::net::On()) fn2::net::NoteFlow(obj, esp);
+}
+
+namespace fn2::net {
+void NoteSceneEnd(uint32_t obj, uint32_t esp);
+}
+X86_EXTERN_FUNC(__imp__sub_00146560);
+X86_FUNC(sub_00146560) {
+    if (fn2::net::On()) fn2::net::NoteSceneEnd(ctx.ecx, ctx.esp);
+    __imp__sub_00146560(ctx, base);
+}
+
+namespace fn2::net {
+void NoteScene(uint32_t obj);
+}
+X86_EXTERN_FUNC(__imp__sub_00148CF0);
+X86_FUNC(sub_00148CF0) {
+    const uint32_t obj = ctx.ecx;
+    __imp__sub_00148CF0(ctx, base);
+    if (fn2::net::On()) fn2::net::NoteScene(obj);
 }
