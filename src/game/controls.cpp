@@ -88,7 +88,7 @@ bool InputTrace() {
     static const bool on = [] {
         const char* t = std::getenv("FN2_INPUT_TRACE");
         const char* m = std::getenv("FN2_MOUSE_FILE");
-        return (t && *t && *t != '0') || (m && *m);
+        return !(t && *t == '0') || (m && *m);  // on in test builds while keyboard play is tuned
     }();
     return on;
 }
