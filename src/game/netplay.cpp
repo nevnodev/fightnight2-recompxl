@@ -52,8 +52,10 @@ static_assert(sizeof(In) == 18);
 
 constexpr uint32_t kMagic = 0x4E324650;
 // the random state handed over as each epoch begins: the four streams, the twister's index and next word
-constexpr uint32_t kRngAt[] = {0x351FB4, 0x351FB8, 0x351FBC, 0x351FC0, 0x353BC0, 0x395E9C};
-constexpr int kRng = 6;
+// and the task runner's pass count (0x37FE34, 0x14C920's; its parity picks work in 0x126C40), which the load leaves
+// apart by a pass or so
+constexpr uint32_t kRngAt[] = {0x351FB4, 0x351FB8, 0x351FBC, 0x351FC0, 0x353BC0, 0x395E9C, 0x37FE34};
+constexpr int kRng = 7;
 constexpr uint32_t kTicksPerFrame = 2;
 constexpr int kResend = 8;  // each packet carries the last frames again
 struct Packet {
@@ -175,7 +177,7 @@ uint32_t StateHash() {
     uint32_t h = 2166136261u;
     // stream 0 (0x351FB4) is left out: presentation draws from it (commentary picks, crowd) on what has loaded or
     // is playing, which differs between machines; the fight itself draws from the others
-    for (uint32_t a : {0x351FB8u, 0x351FBCu, 0x351FC0u, 0x353BC0u, 0x395E9Cu, 0x37DE1Cu}) {
+    for (uint32_t a : {0x351FB8u, 0x351FBCu, 0x351FC0u, 0x353BC0u, 0x395E9Cu, 0x37DE1Cu, 0x37FE34u}) {
         uint32_t v = kernel::R32(a);
         h = Fnv(h, &v, 4);
     }
@@ -426,6 +428,18 @@ void NetPad(int port, input::Pad& pad) {
 }
 
 void NoteDraw(uint32_t fn, uint32_t ret) { CountDraw(fn, ret); }
+void NoteFlow(uint32_t obj) {
+    if (!TraceOn() || !obj) return;
+    static uint32_t last[4];
+    const uint32_t mgr = kernel::R32(0x37FCC4);
+    const uint32_t now[4] = {obj, kernel::R32(obj + 0x24), kernel::R32(obj + 0x28),
+                             mgr ? uint32_t(*(const uint8_t*)kernel::HostPtr(mgr + 0x1D6)) : 0xFFu};
+    if (std::memcmp(now, last, sizeof now)) {
+        LOGR("net: flow %08X state %d sub %d busy %u at e %u f %u", now[0], int32_t(now[1]), int32_t(now[2]), now[3],
+              g.epoch, g.frame);
+        std::memcpy(last, now, sizeof now);
+    }
+}
 void NoteStep(uint32_t v) {
     if (!TraceOn()) return;
     std::string t;
@@ -683,4 +697,15 @@ X86_EXTERN_FUNC(__imp__sub_0010C4B0);
 X86_FUNC(sub_0010C4B0) {
     if (fn2::net::On()) fn2::net::NoteStep(kernel::R32(ctx.esp + 4));
     __imp__sub_0010C4B0(ctx, base);
+}
+
+// FN2_NET_TRACE: the round flow's state machine (0x2EAF0, this +0x24 and +0x28; it starts the round when +0x28 is 4
+// and 0x163CF0 agrees), logged as it changes
+namespace fn2::net {
+void NoteFlow(uint32_t obj);
+}
+X86_EXTERN_FUNC(__imp__sub_0002EAF0);
+X86_FUNC(sub_0002EAF0) {
+    if (fn2::net::On()) fn2::net::NoteFlow(ctx.ecx);
+    __imp__sub_0002EAF0(ctx, base);
 }

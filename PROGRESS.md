@@ -19,6 +19,16 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - LAN play: a whole fight in step
+- The task runner's pass count (0x37FE34, 0x14C920) came out of the load one apart on the two sides (seen at the bell
+  with FN2_NET_TRACE: everything else equal). Its parity picks work in 0x126C40, so the sides later parted at the
+  round start (0x2EAF0's message flow, now logged as "net: flow" lines). It is now handed over at the bell with the
+  random state, and is part of the checksum.
+- Result: two copies on one PC, Play Now, Hopkins vs Wright, played through all 5 rounds, the corners, the ring girl
+  and the decision (judges 42-48 on both), 57,750 frames in step, no "net: desync". Before: parted 7.5 minutes in.
+- Next: a player skipping the corners and replays by button; a heavyweight vs featherweight fight; then the
+  main-menu LAN entry, created-boxer transfer and PC to Mac.
+
 ### 2026-12-11 - LAN play: lockstep prototype (src/game/netplay.cpp)
 - Model: the US release's online fights (read from the US xbe, not needed to build): every frame both sides send
   their controller plus a checksum, a few frames ahead. Here over UDP, set by env vars for now
