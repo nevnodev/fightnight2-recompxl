@@ -19,8 +19,49 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+// macOS and Linux: BSD sockets under the Winsock names this file uses
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <thread>
+namespace {
+using SOCKET = int;
+using u_long = unsigned long;
+constexpr SOCKET INVALID_SOCKET = -1;
+inline int closesocket(SOCKET s) { return close(s); }
+inline int WSAGetLastError() { return errno; }
+struct WSADATA {};
+inline int WSAStartup(int, WSADATA*) { return 0; }
+inline int MAKEWORD(int a, int b) { return a | b << 8; }
+// FIONBIO only: non-blocking on or off
+inline int ioctlsocket(SOCKET s, long, const unsigned long* on) {
+    int flags = fcntl(s, F_GETFL, 0);
+    return fcntl(s, F_SETFL, *on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK);
+}
+inline void Sleep(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+inline unsigned long GetCurrentThreadId() {
+    uint64_t id = 0;
+    pthread_threadid_np(nullptr, &id);
+    return (unsigned long)id;
+}
+}  // namespace
+#ifndef FIONBIO
+#define FIONBIO 0
+#endif
+#endif
 
 #include <algorithm>
 #include <array>
@@ -345,7 +386,7 @@ void Receive() {
     Packet pk;
     for (;;) {
         sockaddr_in from{};
-        int from_len = sizeof from;
+        socklen_t from_len = sizeof from;
         const int n = recvfrom(g.sock, (char*)&pk, sizeof pk, 0, (sockaddr*)&from, &from_len);
         if (n < 0) return;
         if (n != int(sizeof pk) || pk.magic != kMagic) {
@@ -501,7 +542,7 @@ void Resync(bool dry) {
         FD_ZERO(&fs);
         FD_SET(g.listen_sock, &fs);
         timeval tv{15, 0};
-        if (select(0, &fs, nullptr, nullptr, &tv) == 1) s = accept(g.listen_sock, nullptr, nullptr);
+        if (select(int(g.listen_sock) + 1, &fs, nullptr, nullptr, &tv) == 1) s = accept(g.listen_sock, nullptr, nullptr);
     } else {
         while (std::chrono::steady_clock::now() - start < std::chrono::seconds(15)) {
             s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -962,7 +1003,7 @@ bool LanSocket(uint16_t port) {
     }
     u_long nb = 1;
     ioctlsocket(g.sock, FIONBIO, &nb);
-    BOOL yes = TRUE;
+    int yes = 1;  // an int both on Windows (BOOL) and off it
     setsockopt(g.sock, SOL_SOCKET, SO_BROADCAST, (const char*)&yes, sizeof yes);
     return true;
 }
@@ -996,6 +1037,7 @@ bool LanHost(std::string& address) {
     if (!LanSocket(lan.port)) return false;
     lan.role = 1;
     address.clear();
+#ifdef _WIN32
     char host[256] = {};
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;
@@ -1007,6 +1049,20 @@ bool LanHost(std::string& address) {
         }
         freeaddrinfo(res);
     }
+#else
+    // the interfaces that are up (a Mac's host name often resolves to 127.0.0.1 alone)
+    ifaddrs* ifs = nullptr;
+    if (!getifaddrs(&ifs)) {
+        for (ifaddrs* a = ifs; a; a = a->ifa_next) {
+            if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET || !(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK))
+                continue;
+            char ip[64] = {};
+            inet_ntop(AF_INET, &((sockaddr_in*)a->ifa_addr)->sin_addr, ip, sizeof ip);
+            address += (address.empty() ? "" : ", ") + std::string(ip);
+        }
+        freeifaddrs(ifs);
+    }
+#endif
     LOGR("net: LAN: hosting on UDP port %u (this PC: %s)", lan.port, address.c_str());
     return true;
 }
@@ -1078,7 +1134,7 @@ void LanPoll() {
     LanHello h;
     for (;;) {
         sockaddr_in from{};
-        int from_len = sizeof from;
+        socklen_t from_len = sizeof from;
         const int n = recvfrom(g.sock, (char*)&h, sizeof h, 0, (sockaddr*)&from, &from_len);
         if (n < 0) return;
         if (n != int(sizeof h) || h.magic != kLanMagic) continue;
@@ -1283,6 +1339,7 @@ X86_FUNC(sub_00163BB0) {
     __imp__sub_00163BB0(ctx, base);
 }
 
+#ifdef _WIN32
 // FN2_NET_WATCH=guest address (hex): a hardware write watch on it, on the thread of the first net frame; each new
 // host code address that writes it is logged with its function's name (dbghelp, from the pdb). A tracing aid.
 #include <dbghelp.h>
@@ -1355,6 +1412,11 @@ void StartWatch() {
     }).join();
 }
 }  // namespace fn2::net
+#else
+namespace fn2::net {
+void StartWatch() {}  // FN2_NET_WATCH: hardware write watches, Windows only (a tracing aid)
+}  // namespace fn2::net
+#endif
 
 // the fight scene's per-frame update (0x10C4B0, through a pointer): its argument is the time step that 0x122C20 adds
 // to the fight clock
