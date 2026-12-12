@@ -86,6 +86,7 @@ inline unsigned long GetCurrentThreadId() {
 
 namespace fn2 {
 void LanMenuLinked();  // menus.cpp
+std::string Screen();  // screens.cpp
 }
 extern void Speak(const char* utf8);  // access.cpp
 
@@ -137,6 +138,8 @@ struct State {
     bool fight = false;      // this epoch is a fight (game time running)
     bool lan_hold = false;   // our controller held since the session began: not yet ours to send
     bool screen_edge = false;  // a menu screen came up (FeInitScreen) since the last frame
+    // the last new press by each side's controller (the screen reader stays quiet about the other player's menu moves)
+    std::chrono::steady_clock::time_point pressed[2];
     std::chrono::steady_clock::time_point heard;  // the other side's last packet (a LAN session ends after 10 s of silence)
     int side = 0;
     int delay = 3;
@@ -811,6 +814,21 @@ void Step(int poller) {
     g.cur[1 - g.side] = theirs;
     // a LAN session's first epoch only leaves the title menu (the popup's press may still be held): nothing pressed
     if (g.lan && g.epoch == 1) g.cur[0] = g.cur[1] = In{};
+    {  // who pressed something new this frame
+        static In prev[2];
+        const auto now = std::chrono::steady_clock::now();
+        for (int k = 0; k < 2; k++) {
+            const In& a = g.cur[k];
+            const In& b = prev[k];
+            bool fresh = (a.buttons & ~b.buttons) != 0;
+            for (int i = 0; i < 8; i++) fresh |= a.analog[i] >= 128 && b.analog[i] < 128;
+            auto past = [](int16_t v) { return v > 16000 ? 1 : v < -16000 ? -1 : 0; };
+            fresh |= past(a.lx) && past(a.lx) != past(b.lx);
+            fresh |= past(a.ly) && past(a.ly) != past(b.ly);
+            if (fresh) g.pressed[k] = now;
+            prev[k] = a;
+        }
+    }
     if (g.frame > 64) g.mine.erase(g.mine.begin(), g.mine.lower_bound(g.frame - 64));
     g.theirs.erase(g.theirs.begin(), g.theirs.lower_bound(Key(g.epoch, g.frame > 64 ? g.frame - 64 : 0)));
     if (g.frames_total % 500 == 0) {
@@ -1114,7 +1132,27 @@ bool LanLinked() { return g.on && g.lan; }
 
 // screens.cpp: FeInitScreen (a menu screen came up)
 void ScreenChanged() {
-    if (g.on) g.screen_edge = true;
+    if (!g.on) return;
+    g.screen_edge = true;
+    // back on the title menu: the LAN session is over (both sides reach it on the same frame)
+    if (g.lan && Screen() == "MAINMENU") {
+        LOGR("net: LAN: back on the title menu at epoch %u frame %u, the session ends", g.epoch, g.frame);
+        g.on = g.lan = g.lan_enter = g.lan_hold = false;
+        if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+        g.sock = INVALID_SOCKET;
+        ::Speak("LAN session ended.");
+    }
+}
+
+// the screen reader's question: was the last menu press the other player's? Boxer select is said either way (who
+// picks whom)
+bool RemoteMenuPress() {
+    if (!g.on || !g.lan) return false;
+    const auto other = g.pressed[1 - g.side];
+    if (other <= g.pressed[g.side] || std::chrono::steady_clock::now() - other > std::chrono::milliseconds(1500))
+        return false;
+    const std::string screen = Screen();
+    return screen != "SELECTBOXER" && screen != "SELECTCORNER";
 }
 
 // a session's first frame (menus' pad update, both sides): the popup closed and Play Now's controller select, through

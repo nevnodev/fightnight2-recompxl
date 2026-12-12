@@ -1192,6 +1192,10 @@ void MenuOnText(const char* id, const char* text_in) {
     if (say[0]) Speak(say);
 }
 
+namespace fn2::net {
+bool RemoteMenuPress();  // netplay.cpp: the other LAN player moved this menu
+}
+
 // ---- in-fight menus (pause, end of fight): built by the game, not by the menu scripts. Each item is its own object
 // whose label comes from the game's string table; the items of one menu are built together ----
 static char g_game_title[MAX_TEXT];
@@ -1234,7 +1238,7 @@ void MenuTick(void) {
     if (g_prep_due && now >= g_prep_due) {
         g_prep_due = 0;
         PrepSay(say, sizeof say);
-        if (say[0]) {
+        if (say[0] && !fn2::net::RemoteMenuPress()) {
             LeaveCriticalSection(&g_lock);
             Speak(say);
             return;
@@ -1258,8 +1262,12 @@ void MenuTick(void) {
         Speak(say);
         return;
     }
-    if (g_batch != BATCH_NONE && ((g_quiet_at && now >= g_quiet_at) || now >= g_give_up))
+    if (g_batch != BATCH_NONE && ((g_quiet_at && now >= g_quiet_at) || now >= g_give_up)) {
+        const int batch = g_batch;
         FinishBatch(say, sizeof(say));
+        // in a LAN fight, the other player's moves and changes on menus are theirs to hear
+        if ((batch == BATCH_MOVE || batch == BATCH_CHANGE) && fn2::net::RemoteMenuPress()) say[0] = 0;
+    }
     if (g_kb_edit[0] && g_batch == BATCH_NONE) {
         lstrcpynA(say, g_kb_edit, sizeof say);  // said in place of the keys the keyboard drew when it opened
         g_kb_edit[0] = 0;
