@@ -80,6 +80,14 @@ net::NetPad, so LAN play sees it as a pad.
   (FN2_PC_TYPING=0 off).
 - Next: haymakers (how the game counts one), the owner's play test with a real mouse and a trackpad, mouse hover on
   menus (not looked at).
+### 2026-12-12 - Quit Game back on the title menu: the sixth row is LAN PLAY / QUIT
+
+- The sixth title row ("LAN PLAY / QUIT") opens a popup: LAN PLAY (host or join, as before) or QUIT GAME (the quit
+  question). B on the title menu still asks to quit. The rules screen opens as "LAN rules" for the reader.
+- Tried first: a seventh row (menuarray[6], menuItem6's input over the dead PAL mapping): not drawn, and the cursor
+  wraps after the sixth: the title movie has six rows. Game Modes' three rows are fixed in its movie too.
+- Checked on the PC: the row, both popup buttons, the quit question (screenshot) and the reader's lines.
+- Next: rows added to the movies themselves (the PS2/GC/Xbox menus differ in rows), for LAN PLAY a row of its own.
 
 ### 2026-12-12 - LAN play: the host's rules screen, session end on the title menu, quieter reader for the other player
 - HOST opens the game's own Settings screen (gSM.changeMainScreen("screensfe/settings") through 0x19EDF0) as the LAN

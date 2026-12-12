@@ -5,8 +5,8 @@
 // offset counts from the end of the instruction, its 4 bytes aligned.
 //
 // LAN PLAY and Quit Game (the title menu, screensfe/mainmenu.apt): the PAL menu has five rows ($1000 $1001 $1003 $1004
-// $1005); the widget takes six (NTSC's third is Play Online). The demo's row "$8" becomes the sixth row, its text
-// pointed at "LAN PLAY"; its input goes to goPlayOnline, as the GameCube's mapping has it (PAL maps none: its GC test
+// $1005); the widget takes six (NTSC's third is Play Online; a seventh is not drawn or reached). The demo's row "$8"
+// becomes the sixth row, its text pointed at "LAN PLAY / QUIT" (a popup: LAN PLAY or QUIT GAME); its input goes to goPlayOnline, as the GameCube's mapping has it (PAL maps none: its GC test
 // is made to take the GameCube's rows). B on the title menu (its key handler returned on TRIANGLE) calls goCareer.
 // The three functions are rewritten so that every choice comes through callGF names we see at the function table's
 // lookup (below), and one popup serves every question, its texts pointed at ours as it is about to show (LanPopup):
@@ -328,10 +328,10 @@ void PcSettingsKey(input::Pad& pad) {
 // The title menu's popup (see the top). A button press (or B) names what comes next; goPlayOnline then shows it.
 namespace fn2 {
 namespace {
-enum class Pop { None, Quit, Lan, WaitHost, WaitJoin };
+enum class Pop { None, Choice, Quit, Lan, WaitHost, WaitJoin };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
-bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY row did
+bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY / QUIT row did
 std::string g_address;     // this PC's addresses, while hosting
 }  // namespace
 
@@ -345,6 +345,7 @@ void LanButton(int button) {
     g_chosen = true;
     switch (g_up) {
     case Pop::None: g_next = Pop::Quit; break;  // B
+    case Pop::Choice: g_next = button == 0 ? Pop::Lan : Pop::Quit; break;
     case Pop::Quit:
         g_next = Pop::None;
         if (button == 0) {
@@ -377,13 +378,16 @@ void LanButton(int button) {
 // goPlayOnline: true shows the popup, its texts set here
 bool LanPopup() {
     if (Screen() != "MAINMENU" || !g_title_const) return false;
-    const Pop what = g_chosen ? g_next : Pop::Lan;
+    const Pop what = g_chosen ? g_next : Pop::Choice;
     g_chosen = false;
     g_next = Pop::None;
     if (what == Pop::None || net::LanLinked()) return false;
     const char *title = "LAN PLAY", *b0 = "", *b1 = "";
     std::string text;
     switch (what) {
+    case Pop::Choice:
+        title = "LAN PLAY / QUIT", text = "PLAY ON YOUR NETWORK, OR QUIT THE GAME?", b0 = "LAN PLAY", b1 = "QUIT GAME";
+        break;
     case Pop::Quit:
 #ifdef _WIN32
         title = "QUIT", text = "UNSAVED PROGRESS WILL BE LOST. QUIT TO WINDOWS?", b0 = "YES", b1 = "NO";
@@ -419,7 +423,7 @@ bool LanPopup() {
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
-    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "LAN PLAY"  // the sixth title row
+    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "LAN PLAY / QUIT"  // the sixth title row
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"
