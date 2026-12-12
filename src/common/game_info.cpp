@@ -61,17 +61,17 @@ int RopeTransform(uint64_t program) { return program == kStaplesRopeProgram ? 18
 bool SmoothNow() { return smooth_motion && InFight(); }
 
 namespace {
-constexpr uint16_t kMouseRight = 0x02, kBackspace = 0x08, kTab = 0x09, kEnter = 0x0D, kEscape = 0x1B, kSpace = 0x20,
+constexpr uint16_t kMouseRight = 0x02, kBackspace = 0x08, kTab = 0x09, kEnter = 0x0D, kEscape = 0x1B,
                    kArrowLeft = 0x25, kArrowUp = 0x26, kArrowRight = 0x27, kArrowDown = 0x28, kLeftShift = 0xA0;
 
 // The game's controls (My Corner > Options > Controls, configuration 1, the default): the left stick and the d-pad
 // move; the right stick is Total Punch Control (straights, hooks and uppercuts by its gestures); LT leans and, with
 // the right stick, punches to the body; RT blocks; A and White throw the signature punch; B and Black the illegal blow;
 // X taunts; Y clinches; START pauses. On today's pad White and Black are LB and RB.
-// The keys: WASD moves, the mouse is the right stick (its strokes the punches), Shift leans, Space and the right mouse
-// button block; Enter and Backspace choose and go back in the menus, F and G are A and B in a fight. The punches
+// The keys: WASD moves, the mouse is the right stick (its strokes the punches), Shift leans, the right mouse button
+// blocks; Enter and Backspace choose and go back in the menus, F and G are A and B in a fight. The punches
 // have keys of their own (punch_input.cpp: U I jabs, J K hooks, M comma uppercuts, or the number pad's 7 9, 4 6, 1 3;
-// left Ctrl for haymakers; right Ctrl blocks, aimed with the number pad), so the
+// Space or left Ctrl for haymakers; right Ctrl blocks, aimed with the number pad), so the
 // right stick's directions have none by default (IJKL before; the settings window can still bind them).
 std::array<uint16_t, 2> Keys(int c) {
     using namespace input;
@@ -85,7 +85,7 @@ std::array<uint16_t, 2> Keys(int c) {
         case kLeft: return {kArrowLeft, 0};
         case kRight: return {kArrowRight, 0};
         case kLT: return {kLeftShift, 0};       // lean, body punches
-        case kRT: return {kSpace, kMouseRight};  // block
+        case kRT: return {kMouseRight, 0};       // block (Space is the haymaker key; right Ctrl blocks too)
         case kA: return {kEnter, 'F'};           // signature punch; Enter selects in the menus
         case kB: return {kBackspace, 'G'};       // illegal blow; Backspace goes back in the menus
         case kX: return {'T', 0};                // taunt
@@ -150,7 +150,7 @@ const app::GameInfo app::kGame = {
          "Stick speed: how fast the mouse moves is how far the stick is pushed, as before.", fn2::kMousePunchChoices},
         {"punch_keys", &fn2::punch_keys, nullptr, "Punch keys",
          "Every punch on one key: U and I jabs, J and K hooks, M and comma uppercuts (left and right), or on the number "
-         "pad (NumLock on) 7 and 9 jabs, 4 and 6 hooks, 1 and 3 uppercuts; with left Ctrl the haymaker, with Shift to the "
+         "pad (NumLock on) 7 and 9 jabs, 4 and 6 hooks, 1 and 3 uppercuts; with Space or left Ctrl the haymaker, with Shift to the "
          "body. Right Ctrl blocks, aimed with the number pad: 7 8 9 up-left, up, up-right, 4 5 6 down-left, down, "
          "down-right (up and down guard the head and body, the diagonals parry). A key bound to something else in "
          "Controls keeps that binding."},

@@ -68,7 +68,7 @@ constexpr float kFullRate = 2400.0f;  // counts a second at 100% sensitivity tha
 //   move DX DY MS         the mouse moves DX, DY counts (y up) evenly over MS milliseconds
 //   arc DEG0 DEG1 R MS    the mouse moves along a circle's arc of radius R counts, from angle DEG0 to DEG1 (0 right,
 //                         90 up), over MS: its velocity turns as a hook's or an uppercut's roll does
-//   key K[+K..] MS        punch keys held for MS: U I J K M COMMA CTRL SHIFT, RCTRL and N0-N9 (number pad)
+//   key K[+K..] MS        punch keys held for MS: U I J K M COMMA CTRL SHIFT, RCTRL, SPACE and N0-N9 (number pad)
 //   mode N                the mouse_punch setting (0 speed, 1 position)
 //   config N              controller 1's configuration, CONFIG N (1-6), as if picked in Controls
 //   stick X Y MS          the right stick held at X, Y (-1 to 1, y up) for MS, for trying out stick motions
@@ -181,6 +181,7 @@ std::vector<uint16_t> KeyVks(const std::string& names) {
         if (j == std::string::npos) j = names.size();
         const std::string n = names.substr(i, j - i);
         if (n == "RCTRL") v.push_back(0xA3);
+        else if (n == "SPACE") v.push_back(0x20);
         else if (n.size() == 2 && n[0] == 'N' && n[1] >= '0' && n[1] <= '9') v.push_back(uint16_t(0x60 + (n[1] - '0')));
         i = j + 1;
     }
@@ -424,6 +425,7 @@ constexpr uint32_t kScriptKeys[kPunches] = {kSkU, kSkI, kSkJ, kSkK, kSkM, kSkCom
 // the number pad as well (NumLock on), in rows of three: 7 9 straights, 4 6 hooks, 1 3 uppercuts
 constexpr uint16_t kPadKeys[kPunches] = {0x67, 0x69, 0x64, 0x66, 0x61, 0x63};
 constexpr uint16_t kCtrl = 0xA2;       // VK_LCONTROL: the haymaker
+constexpr uint16_t kSpace = 0x20;      // Space: the haymaker too (the left thumb rests on it)
 constexpr uint16_t kBlockKey = 0xA3;   // VK_RCONTROL: block, aimed with the number pad
 // Right Ctrl held blocks: on CONFIG 1-4 it holds RT (block) with the right stick pointed by the number pad's top
 // row 7 8 9 (up-left, up, up-right) or its middle row 4 5 6 (down-left, down, down-right): straight up and down guard
@@ -524,7 +526,7 @@ void PunchKeys(input::Pad& pad) {
         return;
     }
     if (keys_live) {
-        const bool ctrl = (sk & kSkCtrl) || Down(kCtrl);
+        const bool ctrl = (sk & kSkCtrl) || Down(kCtrl) || (Down(kSpace) && !BoundElsewhere(kSpace));
         for (int p = 0; p < kPunches; p++) {
             const bool d = (sk & kScriptKeys[p]) || (Down(kKeys[p]) && !BoundElsewhere(kKeys[p])) ||
                            (Down(kPadKeys[p]) && !BoundElsewhere(kPadKeys[p]));
