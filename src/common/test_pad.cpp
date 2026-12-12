@@ -25,6 +25,8 @@ void KeyboardMousePad(input::Pad& pad);  // punch_input.cpp: the mouse as the st
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
 void TypingPad(input::Pad& pad);      // src/game/typing.cpp
+bool MoviePlaying();  // src/game/movies.cpp
+bool InputTrace();    // src/game/controls.cpp
 namespace net {
 void NetPad(int port, input::Pad& pad);  // src/game/netplay.cpp: a LAN game's two controllers
 }
@@ -63,6 +65,30 @@ void EnterStart(input::Pad& pad) {
     }
 }
 
+// A front end movie that may be skipped ("bypass=1": EA Extras' tutorials, the intro) ends at the first poll that finds
+// a button down, and the A (Enter) that chose it is often still down then: the movie ended at once (the owner,
+// 2026-12-12: the tutorial videos never play; the log: cab.nfx playing, ended 16 ms later, A held). So whatever is held
+// as a movie starts is left out until it is let go; a new press still skips it.
+void MovieHeld(int port, input::Pad& pad) {
+    static bool was[4] = {};
+    static uint16_t buttons[4] = {};
+    static uint8_t analog[4][8] = {};
+    if (port < 0 || port > 3) return;
+    const bool now = MoviePlaying();
+    if (now && !was[port]) {
+        buttons[port] = pad.buttons;
+        for (int i = 0; i < 8; i++) analog[port][i] = pad.analog[i] >= 32 ? 1 : 0;
+    }
+    was[port] = now;
+    if (!now) return;
+    buttons[port] &= pad.buttons;  // let go: no longer held over
+    pad.buttons &= uint16_t(~buttons[port]);
+    for (int i = 0; i < 8; i++) {
+        if (analog[port][i] && pad.analog[i] < 32) analog[port][i] = 0;
+        if (analog[port][i]) pad.analog[i] = 0;
+    }
+}
+
 void TestPad(int port, input::Pad& pad) {
     if (port == 0) {
         MenuMouse(pad);
@@ -73,6 +99,16 @@ void TestPad(int port, input::Pad& pad) {
         EnterStart(pad);
     }
     net::NetPad(port, pad);
+    MovieHeld(port, pad);
+    if (MoviePlaying() && InputTrace()) {  // what the movie player sees (a movie that ends at once: input?)
+        static std::string last[4];
+        char line[160];
+        std::snprintf(line, sizeof line, "port %d connected %d buttons %04X analog %u %u %u %u %u %u %u %u sticks %d %d %d %d",
+                      port, int(pad.connected), unsigned(pad.buttons), pad.analog[0], pad.analog[1], pad.analog[2],
+                      pad.analog[3], pad.analog[4], pad.analog[5], pad.analog[6], pad.analog[7], int(pad.lx), int(pad.ly),
+                      int(pad.rx), int(pad.ry));
+        if (port >= 0 && port < 4 && line != last[port]) last[port] = line, LOGR("fn2: during a movie, %s", line);
+    }
 }
 
 namespace {

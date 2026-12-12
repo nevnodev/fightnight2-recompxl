@@ -22,6 +22,20 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - Haymakers wind up fully; comma by message; EA Extras' tutorial movies play
+- Haymakers: the stick recognizer (0x124BB) keeps a wind-up float at the input slot's +0x6C, 0 to 1: how far the stick
+  went back from where it came into the punch's zone, against the punch table's +0x10 (0x200, 45 degrees). Space's old
+  paths came into the zone from below: 0. New paths (the owner: a direction, down and up) give 1.00 for all four on
+  CONFIG 1 and 3, a plain hook 0.00 (the action trace logs it). The left uppercut has to start just left of straight
+  down: from down-left the game throws it at once. Space is the only haymaker key; both Ctrls block (a1d6a56).
+  The owner had tried My Gym's haymaker drill with the old paths: no count. Not yet checked in the drill.
+- Comma: the owner's comma types in Notepad but GetAsyncKeyState never saw it; it is now also read from WM_KEYDOWN/UP
+  and WM_CHAR (10a06ce); posted messages throw the right uppercut.
+- Tutorial movies (EA Extras: hay, tcc, cab .nfx, "bypass=1"): they ended 16 ms after starting, the A that chose them
+  still down at the movie's first poll (pad trace during a movie: analog A 255). TestPad's MovieHeld leaves out what is
+  held as a movie starts until let go: cab.nfx plays (screenshot), A skips it again, B does not (the game's own).
+- Next: the owner's check of the haymaker drill and the tutorials; the Quit row is the LAN thread's.
+
 ### 2026-12-12 - Number pad, Right Ctrl block, Space haymakers; comma and haymakers still open
 - Number pad (NumLock on): 7 9 straights, 4 6 hooks, 1 3 uppercuts; Right Ctrl blocks, aimed with 7 8 9 / 4 5 6 (RT +
   the right stick on CONFIG 1-4, the stick alone on 5/6); Space or left Ctrl the haymaker; Space no longer blocks
