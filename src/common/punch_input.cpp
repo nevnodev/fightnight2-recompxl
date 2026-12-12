@@ -68,7 +68,7 @@ constexpr float kFullRate = 2400.0f;  // counts a second at 100% sensitivity tha
 //   move DX DY MS         the mouse moves DX, DY counts (y up) evenly over MS milliseconds
 //   arc DEG0 DEG1 R MS    the mouse moves along a circle's arc of radius R counts, from angle DEG0 to DEG1 (0 right,
 //                         90 up), over MS: its velocity turns as a hook's or an uppercut's roll does
-//   key K[+K..] MS        punch keys held for MS: U I J K M COMMA CTRL SHIFT
+//   key K[+K..] MS        punch keys held for MS: U I J K M COMMA CTRL SHIFT, RCTRL and N0-N9 (number pad)
 //   mode N                the mouse_punch setting (0 speed, 1 position)
 //   config N              controller 1's configuration, CONFIG N (1-6), as if picked in Controls
 //   stick X Y MS          the right stick held at X, Y (-1 to 1, y up) for MS, for trying out stick motions
@@ -91,6 +91,7 @@ struct Script {
     Clock::time_point cmd_start;
     float sent_x = 0, sent_y = 0;  // counts given out of the current move
     uint32_t keys = 0;             // ScriptKey bits held
+    std::vector<uint16_t> vks;     // other keys held, by virtual key (RCTRL, N0-N9: the number pad)
     float walk_x = 0, walk_y = 0;  // "walk": the left stick, held until changed
     bool stick = false;            // "stick": the right stick set outright
     float stick_x = 0, stick_y = 0;
@@ -171,6 +172,21 @@ uint32_t KeyBits(const std::string& names) {
     return k;
 }
 
+// the keys of "key" given by virtual key: RCTRL, N0-N9 (the number pad)
+std::vector<uint16_t> KeyVks(const std::string& names) {
+    std::vector<uint16_t> v;
+    size_t i = 0;
+    while (i <= names.size()) {
+        size_t j = names.find('+', i);
+        if (j == std::string::npos) j = names.size();
+        const std::string n = names.substr(i, j - i);
+        if (n == "RCTRL") v.push_back(0xA3);
+        else if (n.size() == 2 && n[0] == 'N' && n[1] >= '0' && n[1] <= '9') v.push_back(uint16_t(0x60 + (n[1] - '0')));
+        i = j + 1;
+    }
+    return v;
+}
+
 // one poll of the script: the counts the mouse moved since the last poll (dx, dy, y up), the keys it holds
 void RunScript(float& dx, float& dy) {
     std::lock_guard<std::mutex> hold(g_script_lock);
@@ -198,6 +214,7 @@ void RunScript(float& dx, float& dy) {
         const float f = c.ms > 0 ? std::min(t / c.ms, 1.0f) : 1.0f;
         bool finished = t >= c.ms;
         s.keys = 0;
+        s.vks.clear();
         s.stick = false;
         if (c.op == "walk") {
             s.walk_x = c.a, s.walk_y = c.b;
@@ -227,7 +244,7 @@ void RunScript(float& dx, float& dy) {
             dx += x - s.sent_x, dy += y - s.sent_y;
             s.sent_x = x, s.sent_y = y;
         } else if (c.op == "key") {
-            if (!finished) s.keys = KeyBits(c.text);
+            if (!finished) s.keys = KeyBits(c.text), s.vks = KeyVks(c.text);
         } else if (c.op == "mode") {
             mouse_punch = uint32_t(c.a) ? 1 : 0;
             LOGR("kbm: script: mouse punching %s", mouse_punch ? "stick position" : "stick speed");
@@ -257,6 +274,7 @@ void RunScript(float& dx, float& dy) {
     if (!s.done) {
         s.done = true;
         s.keys = 0;
+        s.vks.clear();
         s.stick = false;
         s.walk_x = s.walk_y = 0;
         LOGR("kbm: script done");
@@ -403,7 +421,20 @@ constexpr Path kHaymakers[kPunches] = {
 };
 constexpr uint16_t kKeys[kPunches] = {'U', 'I', 'J', 'K', 'M', 0xBC /* VK_OEM_COMMA */};
 constexpr uint32_t kScriptKeys[kPunches] = {kSkU, kSkI, kSkJ, kSkK, kSkM, kSkComma};
-constexpr uint16_t kCtrl = 0x11;  // VK_CONTROL, either
+// the number pad as well (NumLock on), in rows of three: 7 9 straights, 4 6 hooks, 1 3 uppercuts
+constexpr uint16_t kPadKeys[kPunches] = {0x67, 0x69, 0x64, 0x66, 0x61, 0x63};
+constexpr uint16_t kCtrl = 0xA2;       // VK_LCONTROL: the haymaker
+constexpr uint16_t kBlockKey = 0xA3;   // VK_RCONTROL: block, aimed with the number pad
+// Right Ctrl held blocks: on CONFIG 1-4 it holds RT (block) with the right stick pointed by the number pad's top
+// row 7 8 9 (up-left, up, up-right) or its middle row 4 5 6 (down-left, down, down-right): straight up and down guard
+// the head and the body, the diagonals parry. CONFIG 5 and 6 block with the right stick alone (RT punches there), so
+// there only the stick moves, up when no direction is held.
+struct BlockDir {
+    uint16_t vk;
+    float x, y;
+};
+constexpr BlockDir kBlockDirs[] = {{0x67, -kD, kD}, {0x68, 0, 1},   {0x69, kD, kD},
+                                   {0x64, -kD, -kD}, {0x65, 0, -1}, {0x66, kD, -kD}};
 // the face buttons of a button configuration: X left straight, Y right straight, A left hook, B right hook, X+A the
 // left uppercut, Y+B the right (0x113E0 turns X Y A B into 0x02 0x04 0x08 0x10; 0x11C00 makes 0x20 of 0x02|0x08 and
 // 0x40 of 0x04|0x10)
@@ -425,7 +456,15 @@ std::array<bool, kPunches> g_down{};
 bool g_resting = false;
 Clock::time_point g_rest_start;
 
-bool Down(uint16_t vk) { return vk && (GetAsyncKeyState(vk) & 0x8000); }
+bool Down(uint16_t vk) {
+    if (!vk) return false;
+    if (ScriptOn()) {
+        std::lock_guard<std::mutex> hold(g_script_lock);
+        for (uint16_t k : g_script.vks)
+            if (k == vk) return true;
+    }
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
 
 // a key bound to some console control in the settings window is left to that binding; the right stick's old default
 // keys (I K J L, before the punch keys) do not count, as a settings file saved back then still names them
@@ -469,10 +508,26 @@ void PunchKeys(input::Pad& pad) {
     std::lock_guard<std::mutex> hold(g_lock);
     const Clock::time_point now = Clock::now();
     const int config = ControllerConfig(0);
+    if (keys_live && Down(kBlockKey) && !BoundElsewhere(kBlockKey)) {
+        g_playing = g_queued = {};
+        g_resting = false;
+        g_down.fill(true);  // a punch key held on letting go does not throw
+        float x = 0, y = 0;
+        for (const BlockDir& b : kBlockDirs)
+            if (Down(b.vk)) x = b.x, y = b.y;
+        if (config >= 4 && x == 0 && y == 0) y = 1;
+        if (config < 4) pad.analog[input::kRT - input::kA] = 255;
+        if (x != 0 || y != 0) {
+            pad.rx = int16_t(std::lround(x * 32767.0f));
+            pad.ry = int16_t(std::lround(y * 32767.0f));
+        }
+        return;
+    }
     if (keys_live) {
         const bool ctrl = (sk & kSkCtrl) || Down(kCtrl);
         for (int p = 0; p < kPunches; p++) {
-            const bool d = (sk & kScriptKeys[p]) || (Down(kKeys[p]) && !BoundElsewhere(kKeys[p]));
+            const bool d = (sk & kScriptKeys[p]) || (Down(kKeys[p]) && !BoundElsewhere(kKeys[p])) ||
+                           (Down(kPadKeys[p]) && !BoundElsewhere(kPadKeys[p]));
             if (d && !g_down[p]) {
                 const Playing pl = Start(p, ctrl, config);
                 if (!g_playing.path && !g_playing.buttons) g_playing = pl, g_started = now;
@@ -526,8 +581,8 @@ void PunchKeys(input::Pad& pad) {
 }
 }  // namespace
 
-// Key trace (on in test builds until leaning on keys is understood; FN2_KEY_TRACE=0 off): each change of the keys
-// that move and lean (W A S D, both Shifts as the system reports them) and of what controller 1 makes of them (LT, the
+// Key trace (on in test builds while keyboard play is tuned; FN2_KEY_TRACE=0 off): each change of the keys that move,
+// lean, punch and block (W A S D, the Shifts, U I J K M comma, the Ctrls, the number pad, as the system reports them) and of what controller 1 makes of them (LT, the
 // left stick), with the time, so a key that flickers while held shows which side flickers.
 void KeyTrace(const input::Pad& pad) {
     static const bool on = [] {
@@ -539,8 +594,11 @@ void KeyTrace(const input::Pad& pad) {
     static uint32_t last_keys = 0xFFFFFFFF, last_lt = 0xFFFF;
     static int last_lx = 1 << 20, last_ly = 1 << 20;
     static int lines = 0;
-    constexpr uint16_t kVks[] = {'W', 'A', 'S', 'D', 0x10, 0xA0, 0xA1};
-    constexpr const char* kNames[] = {"W", "A", "S", "D", "Shift", "LShift", "RShift"};
+    constexpr uint16_t kVks[] = {'W',  'A',  'S',  'D',  0x10, 0xA0, 0xA1, 'U',  'I',  'J',  'K',  'M',  0xBC,
+                                 0xA2, 0xA3, 0x61, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x90};
+    constexpr const char* kNames[] = {"W",     "A",     "S",     "D",  "Shift", "LShift", "RShift", "U",
+                                      "I",     "J",     "K",     "M",  "Comma", "LCtrl",  "RCtrl",  "Num1",
+                                      "Num3",  "Num4",  "Num5",  "Num6", "Num7", "Num8",  "Num9",   "NumLock"};
     uint32_t keys = 0;
     for (size_t i = 0; i < std::size(kVks); i++)
         if (GetAsyncKeyState(kVks[i]) & 0x8000) keys |= 1u << i;
