@@ -27,6 +27,7 @@
 // buttons as they came out, not the mouse or the keys: both copies see the same input.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -458,8 +459,19 @@ std::array<bool, kPunches> g_down{};
 bool g_resting = false;
 Clock::time_point g_rest_start;
 
+// The comma as window messages too (PunchKeyMessage): on the owner's PC comma types (Notepad) but GetAsyncKeyState never
+// reports VK_OEM_COMMA (2026-12-12), as with a key sent as a character (VK_PACKET) by keyboard software. A WM_KEYDOWN
+// of 0xBC holds it until its WM_KEYUP; a WM_CHAR ',' alone holds it for kCharHoldMs (a typed repeat keeps it held).
+constexpr int64_t kCharHoldMs = 120;
+std::atomic<bool> g_comma_key{false};
+std::atomic<int64_t> g_comma_until{0};
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
 bool Down(uint16_t vk) {
     if (!vk) return false;
+    if (vk == 0xBC && (g_comma_key || NowMs() < g_comma_until)) return true;
     if (ScriptOn()) {
         std::lock_guard<std::mutex> hold(g_script_lock);
         for (uint16_t k : g_script.vks)
@@ -636,6 +648,23 @@ void KeyboardMousePad(input::Pad& pad) {
             pad.ry = int16_t(std::lround(std::clamp(g_script.stick_y, -1.0f, 1.0f) * 32767.0f));
         }
     }
+}
+
+// the window's key messages (game_info.cpp's WindowMessage), never taken: the comma held by message as well as by key
+// state (Down); each comma message logged (first 200) while that is looked into
+bool PunchKeyMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
+    constexpr uint32_t kKeyDown = 0x100, kKeyUp = 0x101, kChar = 0x102, kSysKeyDown = 0x104, kSysKeyUp = 0x105;
+    constexpr uintptr_t kComma = 0xBC, kPacket = 0xE7;
+    bool comma = false;
+    if ((msg == kKeyDown || msg == kSysKeyDown) && wp == kComma) g_comma_key = true, comma = true;
+    else if ((msg == kKeyUp || msg == kSysKeyUp) && wp == kComma) g_comma_key = false, comma = true;
+    else if (msg == kChar && wp == ',') g_comma_until = NowMs() + kCharHoldMs, comma = true;
+    else if ((msg == kKeyDown || msg == kKeyUp) && wp == kPacket) comma = true;
+    static std::atomic<int> told{0};
+    if (comma && told++ < 200)
+        LOGR("kbm: window message %03X key %02X (scan %02X) async comma %d", unsigned(msg), unsigned(wp),
+             unsigned((lp >> 16) & 0xFF), (GetAsyncKeyState(0xBC) & 0x8000) ? 1 : 0);
+    return false;
 }
 
 }  // namespace fn2

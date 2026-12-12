@@ -27,9 +27,11 @@ extern uint32_t mouse_punch;                             // punch_input.cpp
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
+bool PunchKeyMessage(uint32_t msg, uintptr_t wp, intptr_t lp);  // punch_input.cpp: the comma by message
 bool TypingMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // src/game/typing.cpp
 // the window's messages: characters for the on-screen keyboard while it is open, then F9 and F11
 bool WindowMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    PunchKeyMessage(msg, wp, lp);
     return TypingMessage(hwnd, msg, wp, lp, result) || HudKey(hwnd, msg, wp, lp, result);
 }
 
