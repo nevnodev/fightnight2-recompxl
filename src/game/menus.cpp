@@ -43,6 +43,9 @@ void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
 void TypingEvent(const std::string& name);       // typing.cpp
 void LanButton(int button);                      // below
+void LanRulesHost();                             // lan_rules.cpp
+bool LanRulesMode();
+std::string LanRulesText();
 bool LanPopup();
 namespace net {                                  // netplay.cpp: a LAN session from the title menu
 bool LanHost(std::string& address);              // false: the port is taken
@@ -318,12 +321,8 @@ void LanButton(int button) {
         break;
     case Pop::Lan:
         if (button == 0) {
-            if (net::LanHost(g_address)) {
-                g_next = Pop::WaitHost;
-            } else {
-                g_next = Pop::None;
-                Speak("LAN play could not start: the network port is in use.");
-            }
+            g_next = Pop::None;
+            LanRulesHost();  // the rules screen first; START there hosts (LanHostWait)
         } else {
             g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
         }
@@ -363,7 +362,7 @@ bool LanPopup() {
         text = "HOST A FIGHT ON YOUR NETWORK, OR JOIN ONE THAT IS WAITING?", b0 = "HOST", b1 = "JOIN";
         break;
     case Pop::WaitHost:
-        text = "WAITING FOR A PLAYER TO JOIN.";
+        text = "WAITING FOR A PLAYER TO JOIN. " + LanRulesText() + ".";
 #ifdef _WIN32
         if (!g_address.empty()) text += " THIS PC: " + g_address;
 #else
@@ -405,6 +404,17 @@ void PopupTextDone(uint32_t obj, uint32_t own) {
     if (own) kernel::W32(obj + 0x54, own);
 }
 
+// the LAN rules were kept (lan_rules.cpp): host, the waiting popup shown at the next goPlayOnline
+bool LanHostWait() {
+    if (!net::LanHost(g_address)) {
+        Speak("LAN play could not start: the network port is in use.");
+        return false;
+    }
+    g_chosen = true;
+    g_next = Pop::WaitHost;
+    return true;
+}
+
 // the session began (netplay.cpp closes the popup): no popup up any more
 void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false; }
 }  // namespace fn2
@@ -439,7 +449,10 @@ X86_FUNC(sub_00260D54) {
             return;
         }
         if (name == "FN2_QUIT" || name == "FEA_InitEasoApt") fn2::LanButton(name == "FEA_InitEasoApt" ? 0 : 1);
-        if (name == "FEA_CheckForOnlineHardware" && fn2::LanPopup()) {  // a popup wanted: FEA_IsPal's set is true
+        // a popup wanted: FEA_IsPal's set is true. On the LAN rules screen START's autosave question is answered
+        // no the same way (FEA_IsPal has no iFlag): the screen goes back without saving to the disk
+        if ((name == "FEA_CheckForOnlineHardware" && fn2::LanPopup()) ||
+            (name == "FE_GetAutoSaveFlag" && fn2::LanRulesMode())) {
             static uint32_t own = 0;
             if (!own) {
                 own = mem::AllocSystem(16);

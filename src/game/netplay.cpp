@@ -87,6 +87,10 @@ inline unsigned long GetCurrentThreadId() {
 namespace fn2 {
 void LanMenuLinked();  // menus.cpp
 std::string Screen();  // screens.cpp
+void LanRulesOut(int8_t* out);  // lan_rules.cpp
+void LanRulesIn(const int8_t* in);
+void LanRulesApply(X86Context& ctx);
+void LanRulesTick(X86Context& ctx);
 }
 extern void Speak(const char* utf8);  // access.cpp
 
@@ -993,6 +997,7 @@ constexpr uint32_t kLanMagic = 0x4C324E46;
 constexpr uint32_t kLanVersion = uint32_t(sizeof(Packet)) * 100 + kRng;  // a copy of another build is not taken
 struct LanHello {
     uint32_t magic, kind, version, nonce;  // kind 1: a joiner looking, 2: the host taking it
+    int8_t rules[12];                      // kind 2: the fight's rules (lan_rules.cpp)
 };
 struct Lan {
     int role = 0;  // 1 host, 2 joiner
@@ -1044,7 +1049,8 @@ bool LanSocket(uint16_t port) {
 }
 
 void LanSend(uint32_t kind, uint32_t nonce, const sockaddr_in& to) {
-    const LanHello h{kLanMagic, kind, kLanVersion, nonce};
+    LanHello h{kLanMagic, kind, kLanVersion, nonce, {}};
+    if (kind == 2) fn2::LanRulesOut(h.rules);
     sendto(g.sock, (const char*)&h, sizeof h, 0, (const sockaddr*)&to, sizeof to);
 }
 
@@ -1167,6 +1173,7 @@ void LanEnter(X86Context& ctx) {
         return buf + at;
     };
     const uint32_t closed = kernel::CallGuest(ctx, 0x19EDF0, {put(0, "close"), 0, put(32, "_root.gStdPopup"), 0});
+    fn2::LanRulesApply(ctx);
     const char* go = std::getenv("FN2_LAN_GO") ? std::getenv("FN2_LAN_GO") : "goPlayNow";
     const char* in = std::getenv("FN2_LAN_IN") ? std::getenv("FN2_LAN_IN") : "_root.gMainScreen";
     const uint32_t went = kernel::CallGuest(ctx, 0x19EDF0, {put(64, go), 0, *in ? put(128, in) : 0, 0});
@@ -1202,7 +1209,10 @@ void LanPoll() {
             for (int k = 0; k < 3; k++) LanSend(2, h.nonce, from);
             return LanBegin(0, from);
         }
-        if (lan.role == 2 && h.kind == 2 && h.nonce == lan.nonce) return LanBegin(1, from);
+        if (lan.role == 2 && h.kind == 2 && h.nonce == lan.nonce) {
+            fn2::LanRulesIn(h.rules);
+            return LanBegin(1, from);
+        }
     }
 }
 
@@ -1286,6 +1296,7 @@ X86_FUNC(sub_000935A0) {
     if (t_side_poll) return __imp__sub_000935A0(ctx, base);
     if (!fn2::net::On()) {
         fn2::net::LanPoll();
+        fn2::LanRulesTick(ctx);
         return __imp__sub_000935A0(ctx, base);
     }
     fn2::net::FrameStart(1);

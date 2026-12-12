@@ -147,8 +147,13 @@ const Row* RowOf(const std::string& key) {
     return nullptr;
 }
 
+}  // namespace
+void LanRulesValue(const std::string& key, uint32_t ptr, bool is_bool);  // lan_rules.cpp
+bool LanRulesSave(const std::string& text);
+namespace {
 // a value being added to FEA_LoadSettings' reply: ours for our rows
-void Substitute(X86Context& ctx) {
+void Substitute(X86Context& ctx, bool is_bool) {
+    LanRulesValue(kernel::ReadCString(kernel::R32(ctx.ecx + 4), 32), kernel::R32(ctx.esp + 4), is_bool);
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_mode || !g_loading) return;
     const std::string key = kernel::ReadCString(kernel::R32(ctx.ecx + 4), 32);
@@ -202,12 +207,18 @@ X86_FUNC(sub_000C60D0) {
 // a number and a bool added to a reply (thiscall: the entry, a pointer to the value)
 X86_EXTERN_FUNC(__imp__sub_000C6050);
 X86_FUNC(sub_000C6050) {
-    fn2::Substitute(ctx);
+    fn2::Substitute(ctx, false);
     __imp__sub_000C6050(ctx, base);
+}
+// a volume added to the reply (thiscall: the entry, a pointer to the value): seen by the LAN rules only
+X86_EXTERN_FUNC(__imp__sub_000BBB40);
+X86_FUNC(sub_000BBB40) {
+    fn2::LanRulesValue(kernel::ReadCString(kernel::R32(ctx.ecx + 4), 32), kernel::R32(ctx.esp + 4), false);
+    __imp__sub_000BBB40(ctx, base);
 }
 X86_EXTERN_FUNC(__imp__sub_0009E850);
 X86_FUNC(sub_0009E850) {
-    fn2::Substitute(ctx);
+    fn2::Substitute(ctx, true);
     __imp__sub_0009E850(ctx, base);
 }
 
@@ -215,11 +226,15 @@ X86_FUNC(sub_0009E850) {
 X86_EXTERN_FUNC(__imp__sub_000C58B0);
 X86_FUNC(sub_000C58B0) {
     {
-        std::lock_guard<std::mutex> hold(fn2::g_lock);
-        if (!fn2::g_mode) goto game;
         const uint32_t n = std::min<uint32_t>(kernel::R32(ctx.esp + 4), 512);
         std::string text;
         for (uint32_t i = 0; i < n; i++) text += char(kernel::G<uint8_t>(ctx.esp + 12 + i));
+        if (fn2::LanRulesSave(text)) {
+            ctx.esp += 4;  // ret: the LAN rules kept, the game's settings untouched
+            return;
+        }
+        std::lock_guard<std::mutex> hold(fn2::g_lock);
+        if (!fn2::g_mode) goto game;
         std::vector<int> v;
         for (size_t p = 0; p <= text.size();) {
             const size_t c = text.find(',', p);

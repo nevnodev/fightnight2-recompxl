@@ -19,6 +19,19 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - LAN play: the host's rules screen, session end on the title menu, quieter reader for the other player
+- HOST opens the game's own Settings screen (gSM.changeMainScreen("screensfe/settings") through 0x19EDF0) as the LAN
+  rules screen (src/game/lan_rules.cpp). A there keeps the first ten values (difficulty .. fight stoppage) instead of
+  saving (FEA_SaveSettings hook in pc_page.cpp; the autosave question answered no), then the host waits with the rules
+  on its popup. The host's answer (LanHello.rules) carries them; on the session's first frame each copy reads its own
+  settings (FEA_LoadSettings, values seen at 0xC6050 / 0x9E850 / 0xBBB40 for the volumes), applies the rules with
+  FEA_SaveSettings (sets only; no disk save) and says them; its own values go back on the title menu. Tested on two
+  copies: rules applied and restored "in place" on both (read back after each change).
+- Back on the title menu both copies end the session (same frame, 480); the host's controller no longer moves the other.
+- The screen reader leaves out the other player's menu moves and changes in a LAN session (boxer and corner select
+  still said); a session ends after 10 s of silence (the copy plays on alone).
+- Next: a whole LAN fight with cutman and training; boxer transfer.
+
 ### 2026-12-12 - LAN play: LAN PLAY on the title menu, host and join
 - Title menu: the sixth row is LAN PLAY (popup HOST / JOIN); Quit Game moved to B on the title menu (its own popup).
   goPlayOnline/goOnline/goCareer rewritten so each choice is a callGF name seen at the function table's lookup
