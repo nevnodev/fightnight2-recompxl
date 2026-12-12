@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 #include "core/log.h"
@@ -109,6 +110,17 @@ X86_FUNC(sub_00011C00) {
     if (!fn2::InputTrace() || port != 0) return;
     static uint32_t last = 0;
     const uint32_t slot = self + port * 0x58;
+    if (std::getenv("FN2_SLOT_TRACE")) {  // the whole slot on each change (research)
+        static uint32_t prev[22] = {};
+        uint32_t now[22];
+        for (int i = 0; i < 22; i++) now[i] = kernel::R32(slot + i * 4);
+        if (std::memcmp(now, prev, sizeof now)) {
+            std::memcpy(prev, now, sizeof now);
+            char line[22 * 9 + 1];
+            for (int i = 0; i < 22; i++) std::snprintf(line + i * 9, 10, "%08x ", now[i]);
+            LOGR("kbm: slot %s", line);
+        }
+    }
     const uint32_t actions = kernel::R32(slot + 0x1C);
     if (actions == last) return;
     last = actions;
