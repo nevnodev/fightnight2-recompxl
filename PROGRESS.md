@@ -9,6 +9,8 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Push buffers: none recorded (no RunPushBuffer/CreatePushBuffer, Ghidra scan); EAGL's BeginPush/EndPush at 9 sites,
   decoded by the runtime
 - Smoke: `scripts/smoke.sh` (scripts/pad/fight.txt) SMOKE OK
+- Keyboard and mouse (kbm-input): punch keys by controller config, mouse punching by speed or position, PC typing on
+  the on-screen keyboard; haymakers not confirmed
 - GitHub: hk21x/fightnight2-recomp (private), main pushed; SDK on fork branch fn2-hold-aspect f54de77 (fork main
   5af29c1 + FN2's runtime changes), to gate before fork main
 - Windows: 8303063 on GPU-VM (Arc, 1920x800, fps_cap 240): 40 minutes of every mode, smooth motion 170-210 fps in play;
@@ -18,6 +20,33 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   freed (1.07 GB after 40 min), the gym drills' instruction popups held at 16:9
 
 ## Log
+
+### 2026-12-12 - Keyboard and mouse: punch keys by controller config, mouse punching, PC typing works
+Branch kbm-input (from lan-netplay facab6a); everything resolves into controller 1's pad in fn2::TestPad before
+net::NetPad, so LAN play sees it as a pad.
+- Controller configs (FINDINGS.md, Controls): CONFIG 1/2 punch with the right stick (TPC); 3/4 with X Y A B (X+A,
+  Y+B uppercuts); 5/6 the same with RT as PUNCH and the right stick blocking. src/game/controls.cpp reads and sets the
+  config (0x165C10's rule), hooks 0x11C00 to log the action word (FN2_INPUT_TRACE=1).
+- Punch keys U I J K M comma (src/common/punch_input.cpp): left/right straight, left/right hook, left/right uppercut.
+  On CONFIG 3-6 they press the face buttons (M = X+A, comma = Y+B, at least 3 input steps and while held); on CONFIG
+  1/2, or with Ctrl, they play a stick path (Ctrl: a longer wind-up, meant as haymakers, RT held on CONFIG 5/6). A key
+  bound to something else keeps its binding; off while the on-screen keyboard is open.
+- Mouse punching (setting mouse_punch): 0 stick speed (default; a stroke of 90 counts or more is a full push, the
+  stick holds through a hook's or uppercut's roll and goes back to centre after 45 ms still), 1 stick position (for
+  trackpads; the mouse moves the stick, which springs back after 70 ms).
+- Evidence: FN2_MOUSE_FILE scripts (rest/move/arc/sweep/key/mode/config/walk/stick/type/char/waitvkb) on Windows, a
+  Play Now fight (Skip Training): 3 rounds of U I J K M comma and Ctrl+J K M comma, 30 of 30 the right punch from the
+  action word; mouse speed and position modes all six punches; slow hooks at 500-1200 counts/s land; 20-count jitter
+  throws nothing. Haymaker recognition not confirmed (no "HAYMAKER!" string seen).
+- PC typing on the on-screen keyboard (src/game/typing.cpp, menus.cpp): main's gEH.submitKeyEvent passes no ascii, so
+  letters could never reach the keyboard. Now the keyboard fetches keys itself: its localEventHandler starts with
+  k = callGF("FN2_VKBKEY").iFlag and realKblocalEventHandler(k, 254, k); the lookup is answered by FE_GetAutoSaveFlag
+  whose iFlag (0xDD0E0) is the next typed character, and L3 is clicked while characters wait. Profile Manager's name
+  entry: Backspace x3 then "ab1" gives PROFAB1, Enter goes on to "Save this profile now?", also with WM_CHAR posted to
+  the window. Letters go in as capitals (a profile name refuses small letters and space). On by default now
+  (FN2_PC_TYPING=0 off).
+- Next: haymakers (how the game counts one), the owner's play test with a real mouse and a trackpad, mouse hover on
+  menus (not looked at).
 
 ### 2026-12-12 - LAN play: the host's rules screen, session end on the title menu, quieter reader for the other player
 - HOST opens the game's own Settings screen (gSM.changeMainScreen("screensfe/settings") through 0x19EDF0) as the LAN

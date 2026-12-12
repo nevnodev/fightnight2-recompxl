@@ -62,3 +62,37 @@ game's own code and data, with its addresses).
   the video flags say widescreen.
 - **[game]** Right stick punches (Total Punch Control); START pauses (Resume, Instant Replay, Select Controller,
   Settings, HUD, Fight Totals, Throw in the Towel).
+
+## Controls (2026-12-12, kbm-input)
+- **[game]** Six controller configurations, CONFIG 1-6 = 0-5. Per port at [0x37FFD0 + 0xD0C + port*4]; 0x165C10(port)
+  reads it (career, game mode [0x37FFD0+0xCE4] 4, uses the current profile's +0x3890 instead; profiles from +0xD68,
+  0x38EC each). Controls' _SaveConfig calls FEA_SetCurrentProfileConfig (handler 0xB9D10, profile setter 0x161860);
+  the corner select screen's d-pad up/down changes it ("CONFIG n"). Even configs move camera-relative, odd
+  player-relative.
+- **[game]** What the Controls screen shows (controllerconfig.apt, xloc_fe 3700-3719): CONFIG 1/2: right stick Total
+  Punch Control, A signature punch, X taunt, B illegal blow, Y clinch, RT block, LT lean/body punch, Black signature,
+  White illegal, Start pause. CONFIG 3/4: X left straight, Y right straight, A left hook, B right hook, RT block, right
+  stick TPC, LT lean/body, Black signature, White illegal, d-pad up clinch, left taunt, right illegal. CONFIG 5/6: as
+  3/4 but RT is PUNCH (with the right stick) and the right stick blocks. The uppercut strings (3705/3706) exist but are
+  not shown: X+A is the left uppercut and Y+B the right (0x11C00 below).
+- **[game]** Pad to actions: 0x93680 turns analog buttons into bits (threshold 0x20): A 0x100, B 0x200, X 0x400,
+  Y 0x800, Black 0x1000, White 0x2000, LT 0x4000, RT 0x8000; START 0x10. 0x11C00(port) decodes punches into the
+  action word (input object, 0x58 a port, +0x1C); punch mode [0x360B04] 0 TPC (CONFIG 1/2), 1 (3/4), 2 (5/6). Button
+  punches: X 0x02 left straight, Y 0x04 right straight, A 0x08 left hook, B 0x10 right hook, X+A (0x02|0x08) 0x20
+  left uppercut, Y+B 0x40 right uppercut.
+- **[game]** Stick punches: table 0x2D4B30 (body: 0x2D4C10), a row per punch (angle, width, arc, direction ... its
+  bit; +0x1C its "ALT" bit 0x40000-0x1000000, set while the stick sits in a punch's start zone). Angles 0x1000 = 360
+  degrees: down 0, right 0x400, up 0x800, left 0xC00. The stick counts from a magnitude of 0x2D (of about 64).
+  Straights: a flick up-left / up-right. Hooks: from the side rolling up (left hook from the left over the top).
+  Uppercuts: from down rolling round the side to up. Rolled through in 20 ms steps, held 2-3 steps a point.
+- **[game]** Haymakers (xloc_gm 563 "HAYMAKER", 12514/12515 tips, 12520 "HAYMAKER!") are a wound-up hook or uppercut;
+  a longer wind-up (the left hook started from the right, the uppercuts held down first) gives the right punch, but no
+  "HAYMAKER!" string was seen through GetString, so how the game recognises one is not confirmed. Parry: tip 12512;
+  not traced.
+- **[game]** On-screen keyboard (cafeLib/stdVirKB.apt, _root.gVKB, offline): display() registers localEventHandler
+  (code, controllerID, ascii) with gEH; for controller 254 it called realKblocalEventHandler, the real keyboard's path
+  (13 done, 8 back, 27 esc, 32 space, else String.fromCharCode(ascii) found in m_arrKeySets: switches key set,
+  highlights the key, append() unless m_strKeyMask/m_bMaskInclude refuse it; a profile's name refuses small letters
+  and space, 7 characters). main's gEH.submitKeyEvent passes only (code, id), so letters could never arrive that way.
+  Natives return LoadVars-style replies: FE_GetAutoSaveFlag (0x9FC80) names its value "iFlag" (0x2EBF2C) through
+  0xDD0E0 (thiscall: reply, name, pointer to the value).
