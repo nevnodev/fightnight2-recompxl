@@ -4,17 +4,27 @@
 // Bytecode offsets are the file's (.local/apt/aptdis.py disassembles them): Flash AVM1 with EA's opcodes; a branch's
 // offset counts from the end of the instruction, its 4 bytes aligned.
 //
-// Quit Game (the title menu, screensfe/mainmenu.apt): the PAL menu has five rows ($1000 $1001 $1003 $1004 $1005); the
-// widget takes six (NTSC's sixth is Play Online). The demo's row "$8" (the string table's QUIT, in each language)
-// becomes the sixth row; its input goes to goPlayOnline, as the GameCube's mapping has it (PAL maps none: its
-// GC test is made to take the GameCube's rows); goPlayOnline's online hardware test is made to pass, so its own
-// popup asks (the popup's title and question in mainmenu.const rewritten); its YES runs goOnline, whose first call is
-// callGF("FEA_InitEasoApt"), not in this release's function table: on the title menu that call quits the game.
+// LAN PLAY and Quit Game (the title menu, screensfe/mainmenu.apt): the PAL menu has five rows ($1000 $1001 $1003 $1004
+// $1005); the widget takes six (NTSC's third is Play Online). The demo's row "$8" becomes the sixth row, its text
+// pointed at "LAN PLAY"; its input goes to goPlayOnline, as the GameCube's mapping has it (PAL maps none: its GC test
+// is made to take the GameCube's rows). B on the title menu (its key handler returned on TRIANGLE) calls goCareer.
+// The three functions are rewritten so that every choice comes through callGF names we see at the function table's
+// lookup (below), and one popup serves every question, its texts pointed at ours as it is about to show (LanPopup):
+//   goPlayOnline: callGF("FEA_CheckForOnlineHardware").set ? gStdPopup.show(title, text, b0 -> goOnline, b1 ->
+//     goCareer) : nothing. The name is not in this release's table; we point the lookup at FEA_IsPal (set: true on
+//     PAL) when a popup is wanted, else it finds nothing and .set is undefined.
+//   goOnline (the first button): callGF("FEA_InitEasoApt") (not in the table either), then goPlayOnline().
+//   goCareer (the second button, and B): callGF("FN2_QUIT"), then goPlayOnline().
+// "NO HARDWARE" and goCareer's Trace text are the constants renamed goCareer and FN2_QUIT. Rewritten code ends in a
+// Return; the bytes after it are Pop, so the stream stays walkable.
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -31,7 +41,16 @@ void AchievementsEvent(const std::string& name);  // achievements.cpp
 void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
 void TypingEvent(const std::string& name);       // typing.cpp
+void LanButton(int button);                      // below
+bool LanPopup();
+namespace net {                                  // netplay.cpp: a LAN session from the title menu
+bool LanHost(std::string& address);              // false: the port is taken
+bool LanJoin();
+void LanCancel();
+bool LanLinked();
 }
+}
+extern void Speak(const char* utf8);  // access.cpp: said through the screen reader, and logged
 
 namespace {
 uint32_t BE(uint32_t va) {
@@ -58,8 +77,6 @@ const Patch kTitleMenu[] = {
     {0x3116a, {0xae, 0x23, 0xa2, 0x22, 0x74, 0x4f}, {0xae, 0x23, 0xa2, 0x22, 0x5a, 0x4f}},
     // the input mapping: PLATFORM == GC test -> taken (pop it; branch to the next instruction)
     {0x3134a, {0x9d, 0x00, 0x5c, 0x00, 0x00, 0x00}, {0x17, 0x99, 0x00, 0x00, 0x00, 0x00}},
-    // goPlayOnline: bHaveHardware == 1 test -> taken
-    {0x315e5, {0x9d, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00}, {0x17, 0x99, 0x00, 0x00, 0x00, 0x00, 0x00}},
 };
 
 // Options (screensfe/options.apt, file size 135960): "X PC SETTINGS" in its button footer. The footer's buttons are set
@@ -106,6 +123,23 @@ const PatchV kVirKB[] = {
           224)},
 };
 
+// the title menu's popup flow (see the top): goPlayOnline from 0x31590, goOnline's tail, goCareer's body, B's case
+const PatchV kTitleLan[] = {
+    {0x31590, {0xae, 0x1f, 0xa2, 0x20, 0x49, 0x12, 0x9d},
+     [] {
+         auto v = Body({0xa2, 0x85, 0x5a, 0xa2, 0x34, 0x3d, 0xaf, 0xac, 0x12,  // callGF(...).set, Not
+                        0x9d, 0x00, 0x00, 0x66, 0x00, 0x00, 0x00,              // false: to the body's last branch
+                        0x99, 0x00, 0x00, 0x00, 0x43, 0x00, 0x00, 0x00},       // to the popup's pushes
+                       0x5b);
+         v.push_back(0xae), v.push_back(0x91);  // its second button's function: goCareer (was null)
+         return v;
+     }()},
+    {0x31552, {0xa2, 0x78, 0xa2, 0x79, 0xb5, 0x02, 0xb0, 0x34}, {0x59, 0xb0, 0x61, 0x76, 0x3e, 0x17, 0x17, 0x17}},
+    {0x3163c, {0xa2, 0x92, 0x26, 0x59, 0xae, 0x43, 0xb2, 0x72},
+     Body({0xa2, 0x92, 0x5a, 0xb0, 0x34, 0x59, 0xb0, 0x61, 0x76, 0x3e}, 17)},
+    {0x311b8, {0x76, 0x3e, 0x99, 0x00, 0x07, 0x00, 0x00, 0x00}, {0x59, 0xb0, 0x91, 0x76, 0x3e, 0x17, 0x17, 0x17}},
+};
+
 bool ApplyV(uint32_t file, const PatchV* patches, size_t n, const char* what) {
     for (size_t i = 0; i < n; i++)
         for (size_t k = 0; k < patches[i].was.size(); k++)
@@ -147,6 +181,40 @@ void ReplaceText(uint32_t file, uint32_t size, const char* from, const char* to)
     LOGR("fn2: \"%s\" not found to replace", from);
 }
 
+// a string of ours in guest memory, one copy of each, kept for the game's life
+uint32_t OurText(const std::string& s) {
+    static std::mutex lock;
+    static std::map<std::string, uint32_t> made;
+    std::lock_guard<std::mutex> hold(lock);
+    auto it = made.find(s);
+    if (it != made.end()) return it->second;
+    const uint32_t va = mem::AllocSystem(uint32_t(s.size()) + 1);
+    std::memcpy(kernel::HostPtr(va), s.c_str(), s.size() + 1);
+    return made[s] = va;
+}
+
+// a .const file's string item pointed at a string of ours (items keep file offsets, read at each use)
+void PointText(uint32_t file, uint32_t item, const std::string& text) {
+    const uint32_t at = file + 0x20 + item * 8;
+    if (kernel::R32(at) != 1) return;
+    kernel::W32(at + 4, OurText(text) - file);
+}
+
+// the title menu's .const items: the sixth row ("$8"), the popup's title, text and two buttons
+constexpr uint32_t kRowItem = 0x4d, kTitleItem = 0x8c, kTextItem = 0x8b, kButton0Item = 0x8a, kButton1Item = 0x88;
+uint32_t g_title_const = 0;  // the title menu's .const, as last unpacked (alive while the menu is up)
+// The movie reads a string item once and keeps it: the popup's items point (from the load) at buffers of ours, whose
+// text is written as each popup is about to show
+constexpr uint32_t kPopupItems[4] = {kTitleItem, kTextItem, kButton0Item, kButton1Item};
+uint32_t g_popup_text[4] = {};
+constexpr uint32_t kPopupTextSize = 256;
+void PopupText(int i, const std::string& text) {
+    if (!g_popup_text[i]) return;
+    const size_t n = std::min<size_t>(text.size(), kPopupTextSize - 1);
+    std::memcpy(kernel::HostPtr(g_popup_text[i]), text.data(), n);
+    kernel::G<uint8_t>(g_popup_text[i] + uint32_t(n)) = 0;
+}
+
 void Edit(uint32_t big, uint32_t size) {
     if (size < 16 || kernel::R32(big) != 0x46474942) return;  // "BIGF"
     const uint32_t count = BE(big + 8);
@@ -174,11 +242,19 @@ void Edit(uint32_t big, uint32_t size) {
         LOGR("fn2: the on-screen keyboard takes the PC keyboard");
     }
     if (apt && apt_size == 205613 && cst) {
-        if (Apply(apt, kTitleMenu, std::size(kTitleMenu), "the title menu")) {
-            ReplaceText(cst, cst_size, "WARNING!", "QUIT");
-            ReplaceText(cst, cst_size, "UNSAVED DATA WILL BE LOST. WOULD YOU LIKE TO CONTINUE?",
-                        "UNSAVED PROGRESS WILL BE LOST. QUIT TO WINDOWS?");
-            LOGR("fn2: the title menu has Quit Game");
+        if (Apply(apt, kTitleMenu, std::size(kTitleMenu), "the title menu") &&
+            ApplyV(apt, kTitleLan, std::size(kTitleLan), "the title menu's popups")) {
+            ReplaceText(cst, cst_size, "NO HARDWARE", "goCareer");
+            ReplaceText(cst, cst_size, "XXXXXXXXXXXXX career XXXXXXXXXXXXXXXX", "FN2_QUIT");
+            PointText(cst, kRowItem, "LAN PLAY");
+            for (int i = 0; i < 4; i++) {
+                if (!g_popup_text[i]) g_popup_text[i] = mem::AllocSystem(kPopupTextSize);
+                const uint32_t at = cst + 0x20 + kPopupItems[i] * 8;
+                PopupText(i, kernel::ReadCString(cst + kernel::R32(at + 4), kPopupTextSize - 1));
+                if (kernel::R32(at) == 1) kernel::W32(at + 4, g_popup_text[i] - cst);
+            }
+            g_title_const = cst;
+            LOGR("fn2: the title menu has LAN PLAY, and Quit Game on B");
         }
     }
     if (settings) fn2::PcPageLoaded(settings);
@@ -210,6 +286,94 @@ void PcSettingsKey(input::Pad& pad) {
 }
 }  // namespace fn2
 
+// The title menu's popup (see the top). A button press (or B) names what comes next; goPlayOnline then shows it.
+namespace fn2 {
+namespace {
+enum class Pop { None, Quit, Lan, WaitHost, WaitJoin };
+Pop g_up = Pop::None;      // the popup showing
+Pop g_next = Pop::None;    // what a button chose to show next
+bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY row did
+std::string g_address;     // this PC's addresses, while hosting
+}  // namespace
+
+// 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up
+void LanButton(int button) {
+    if (Screen() != "MAINMENU") return;
+    g_chosen = true;
+    switch (g_up) {
+    case Pop::None: g_next = Pop::Quit; break;  // B
+    case Pop::Quit:
+        g_next = Pop::None;
+        if (button == 0) {
+            LOGR("fn2: Quit Game (the title menu)");
+            app::Quit();
+        }
+        break;
+    case Pop::Lan:
+        if (button == 0) {
+            if (net::LanHost(g_address)) {
+                g_next = Pop::WaitHost;
+                Speak("Hosting a LAN fight. Waiting for a player to join.");
+            } else {
+                g_next = Pop::None;
+                Speak("LAN play could not start: the network port is in use.");
+            }
+        } else {
+            g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
+            Speak("Looking for a LAN fight to join.");
+        }
+        break;
+    case Pop::WaitHost:
+    case Pop::WaitJoin:
+        if (button == 0) {
+            net::LanCancel();
+            g_next = Pop::None;
+            Speak("LAN play cancelled.");
+        } else {
+            g_next = g_up;  // keep waiting: shown again
+        }
+        break;
+    }
+    g_up = Pop::None;
+}
+
+// goPlayOnline: true shows the popup, its texts set here
+bool LanPopup() {
+    if (Screen() != "MAINMENU" || !g_title_const) return false;
+    const Pop what = g_chosen ? g_next : Pop::Lan;
+    g_chosen = false;
+    g_next = Pop::None;
+    if (what == Pop::None || net::LanLinked()) return false;
+    const char *title = "LAN PLAY", *b0 = "", *b1 = "";
+    std::string text;
+    switch (what) {
+    case Pop::Quit:
+        title = "QUIT", text = "UNSAVED PROGRESS WILL BE LOST. QUIT TO WINDOWS?", b0 = "YES", b1 = "NO";
+        break;
+    case Pop::Lan:
+        text = "HOST A FIGHT ON YOUR NETWORK, OR JOIN ONE THAT IS WAITING?", b0 = "HOST", b1 = "JOIN";
+        break;
+    case Pop::WaitHost:
+        text = "WAITING FOR A PLAYER TO JOIN.";
+        if (!g_address.empty()) text += " THIS PC: " + g_address;
+        b0 = "CANCEL", b1 = "KEEP WAITING";
+        break;
+    default:
+        text = "LOOKING FOR A FIGHT TO JOIN ON YOUR NETWORK.", b0 = "CANCEL", b1 = "KEEP LOOKING";
+        break;
+    }
+    PopupText(0, title);
+    PopupText(1, text);
+    PopupText(2, b0);
+    PopupText(3, b1);
+    g_up = what;
+    return true;
+}
+
+// the session began (netplay.cpp closes the popup): no popup up any more
+void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false; }
+}  // namespace fn2
+
 // RefPack: (source, destination), the size out
 X86_EXTERN_FUNC(__imp__sub_002301D0);
 X86_FUNC(sub_002301D0) {
@@ -239,9 +403,18 @@ X86_FUNC(sub_00260D54) {
             kernel::W32(ctx.esp + 4, key);
             return;
         }
-        if (name == "FEA_InitEasoApt" && fn2::Screen() == "MAINMENU") {
-            LOGR("fn2: Quit Game (the title menu)");
-            app::Quit();
+        if (name == "FN2_QUIT" || name == "FEA_InitEasoApt") fn2::LanButton(name == "FEA_InitEasoApt" ? 0 : 1);
+        if (name == "FEA_CheckForOnlineHardware" && fn2::LanPopup()) {  // a popup wanted: FEA_IsPal's set is true
+            static uint32_t own = 0;
+            if (!own) {
+                own = mem::AllocSystem(16);
+                kernel::W32(own, own + 4);
+                std::memcpy(kernel::HostPtr(own + 4), "FEA_IsPal", 10);
+            }
+            kernel::W32(ctx.esp + 4, own);
+            __imp__sub_00260D54(ctx, base);
+            kernel::W32(ctx.esp + 4, key);
+            return;
         }
     }
     __imp__sub_00260D54(ctx, base);

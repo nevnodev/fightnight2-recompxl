@@ -43,6 +43,11 @@
 #include "kernel/memory.h"
 #include "xdk/hle.h"
 
+namespace fn2 {
+void LanMenuLinked();  // menus.cpp
+}
+extern void Speak(const char* utf8);  // access.cpp
+
 namespace fn2::net {
 namespace {
 
@@ -56,9 +61,10 @@ static_assert(sizeof(In) == 18);
 constexpr uint32_t kMagic = 0x4E324650;
 // the random state handed over as each epoch begins: the four streams, the twister's index and next word
 // and the task runner's pass count (0x37FE34, 0x14C920's; its parity picks work in 0x126C40), which the load leaves
-// apart by a pass or so
-constexpr uint32_t kRngAt[] = {0x351FB4, 0x351FB8, 0x351FBC, 0x351FC0, 0x353BC0, 0x395E9C, 0x37FE34};
-constexpr int kRng = 7;
+// apart by a pass or so; and the clock's two tick counts (0x39D270, 0x39D274: equal on both sides once in step, apart
+// when a session starts from the menus)
+constexpr uint32_t kRngAt[] = {0x351FB4, 0x351FB8, 0x351FBC, 0x351FC0, 0x353BC0, 0x395E9C, 0x37FE34, 0x39D270, 0x39D274};
+constexpr int kRng = 9;
 constexpr uint32_t kTicksPerFrame = 2;
 constexpr int kResend = 8;  // each packet carries the last frames again
 struct Packet {
@@ -76,12 +82,20 @@ struct Packet {
     uint32_t resync_want;  // side 1: the number of the resync it wants (it found this epoch parted), 0: none
     uint32_t resync_epoch, resync_frame;  // side 0: both copy its memory at the start of that frame
     In in[kResend];      // frame - kResend + 1 .. frame
+    struct Shared {      // side 0: the last values both sides use where the game reads a clock (Agree)
+        uint32_t epoch, frame, index, value;
+    } shared[4];
 };
 
 uint64_t Key(uint32_t epoch, uint32_t frame) { return uint64_t(epoch) << 32 | frame; }
 
 struct State {
     bool on = false;
+    bool lan = false;      // a session started from the title menu (LAN PLAY): epoch 1 hands over the state too
+    bool lan_enter = false;  // its first frame: both sides leave the popup for Play Now's controller select
+    bool fight = false;      // this epoch is a fight (game time running)
+    bool lan_hold = false;   // our controller held since the session began: not yet ours to send
+    bool screen_edge = false;  // a menu screen came up (FeInitScreen) since the last frame
     int side = 0;
     int delay = 3;
     SOCKET sock = INVALID_SOCKET;
@@ -110,6 +124,9 @@ struct State {
     uint32_t resync_want = 0;                // side 1: the number of the resync it asks for
     uint32_t resync_epoch = 0, resync_frame = 0;  // the agreed one, 0: none
     uint32_t resyncs = 0;
+    std::deque<Packet::Shared> shared_out;               // side 0: the last agreed values, sent again and again
+    std::map<std::array<uint32_t, 3>, uint32_t> shared_in;  // side 1: (epoch, frame, index) -> side 0's value
+    uint32_t shared_frame = 0, shared_index = 0;          // this frame's count of them
     // FN2_NET_RESYNC=1: mend a desync by copying side 0's memory, less what differs while in step (learnt by a
     // survey every minute). Experimental and off: the streaming thread still crashed after one (see PROGRESS.md)
     bool resync_on = false;
@@ -223,14 +240,27 @@ uint32_t StateHash() {
         h = Fnv(h, &v, 4);
         pads = Fnv(pads, &v, 4);
     }
+    // both boxers' fight state, as the US game's online checksum has it (0x1067E0 there: 0x138 bytes from +0x130 of
+    // each boxer, through the fight's boxer list, [0x360E4C] here, whose 0x1DCE0 gives boxer i)
+    uint32_t boxer[2] = {2166136261u, 2166136261u};
+    if (const uint32_t fight = kernel::R32(0x360E4C)) {
+        const uint32_t list = kernel::R32(fight + 0x20);
+        for (uint32_t i = 0; list && i < 2; i++) {
+            const uint32_t b = kernel::R32(fight + 0x44) == 1 ? kernel::R32(list) : kernel::R32(list + i * 4);
+            if (b >= 0x10000 && mem::IsCommitted(b + 0x130) && mem::IsCommitted(b + 0x130 + 0x137)) {
+                boxer[i] = Fnv(boxer[i], kernel::HostPtr(b + 0x130), 0x138);
+                h = Fnv(h, &boxer[i], 4);
+            }
+        }
+    }
     // the match object (0x37FFD0, 0x1659B0's): its hash and the fields 0x163CF0 waits on
     uint32_t match = 2166136261u;
     if (TraceOn()) match = Fnv(match, kernel::HostPtr(0x37FFD0), 0xD40);
     if (TraceOn())
-        Trace("e %u f %u match %08X ce4 %d d38 %d d3c %d f1c %X streams %08X %08X %08X %08X mt %08X %08X time %08X pads %08X", g.epoch, g.frame, match,
+        Trace("e %u f %u match %08X ce4 %d d38 %d d3c %d f1c %X streams %08X %08X %08X %08X mt %08X %08X time %08X pads %08X boxers %08X %08X", g.epoch, g.frame, match,
               int32_t(kernel::R32(0x37FFD0 + 0xCE4)), int32_t(kernel::R32(0x37FFD0 + 0xD38)),
               int32_t(kernel::R32(0x37FFD0 + 0xD3C)), kernel::R32(0x37FFD0 + 0x1C), kernel::R32(0x351FB4), kernel::R32(0x351FB8), kernel::R32(0x351FBC), kernel::R32(0x351FC0),
-              kernel::R32(0x353BC0), kernel::R32(0x395E9C), kernel::R32(0x37DE1C), pads);
+              kernel::R32(0x353BC0), kernel::R32(0x395E9C), kernel::R32(0x37DE1C), pads, boxer[0], boxer[1]);
     return h;
 }
 
@@ -249,6 +279,8 @@ void ToPad(const In& i, input::Pad& p) {
     std::memcpy(p.analog, i.analog, 8);
     p.lx = i.lx, p.ly = i.ly, p.rx = i.rx, p.ry = i.ry;
 }
+
+void LanStray(const void* p, int n, const sockaddr_in& from);
 
 uint32_t NowMs() {
     static const auto start = std::chrono::steady_clock::now();
@@ -275,6 +307,7 @@ void Send(uint32_t hash, bool inputs = true) {
     pk.resync_want = g.resync_want;
     pk.resync_epoch = g.resync_epoch;
     pk.resync_frame = g.resync_frame;
+    for (size_t k = 0; k < g.shared_out.size() && k < 4; k++) pk.shared[k] = g.shared_out[k];
     for (int k = 0; k < kResend; k++) {
         auto it = g.mine.find(pk.frame - (kResend - 1) + k);
         if (it != g.mine.end()) pk.in[k] = it->second;
@@ -311,8 +344,14 @@ void ScheduleResync() {
 void Receive() {
     Packet pk;
     for (;;) {
-        const int n = recvfrom(g.sock, (char*)&pk, sizeof pk, 0, nullptr, nullptr);
-        if (n != int(sizeof pk) || pk.magic != kMagic) return;
+        sockaddr_in from{};
+        int from_len = sizeof from;
+        const int n = recvfrom(g.sock, (char*)&pk, sizeof pk, 0, (sockaddr*)&from, &from_len);
+        if (n < 0) return;
+        if (n != int(sizeof pk) || pk.magic != kMagic) {
+            LanStray(&pk, n, from);
+            continue;
+        }
         if (pk.epoch > 1) g.their_closed[pk.epoch - 1] = pk.prev_closed;
         if (pk.epoch > g.their_epoch) g.their_epoch = pk.epoch, g.their_newest = 0;
         if (pk.epoch == g.their_epoch) g.their_newest = std::max(g.their_newest, pk.frame);
@@ -328,7 +367,7 @@ void Receive() {
                 if (g.rtt.size() > 200) g.rtt.pop_front();
             }
         }
-        if (pk.epoch > 1) {
+        if (pk.epoch > 1 || g.lan) {
             std::array<uint32_t, kRng> r;
             std::memcpy(r.data(), pk.rng, sizeof pk.rng);
             if (pk.epoch_delay) {
@@ -337,7 +376,9 @@ void Receive() {
             }
         }
         if (pk.hash_frame) g.their_hash[Key(pk.epoch, pk.hash_frame)] = pk.hash;
-        if (g.side == 0 && pk.resync_want > g.resyncs && pk.epoch == g.epoch && g.epoch % 2 == 0 && !g.resync_frame)
+        for (const auto& v : pk.shared)
+            if (g.side == 1 && v.epoch) g.shared_in[{v.epoch, v.frame, v.index}] = v.value;
+        if (g.side == 0 && pk.resync_want > g.resyncs && pk.epoch == g.epoch && g.fight && !g.resync_frame)
             ScheduleResync();
         if (g.side == 1 && pk.resync_frame && pk.resync_epoch == g.epoch && pk.resync_frame > g.frame &&
             !g.resync_frame) {
@@ -361,7 +402,7 @@ void CheckHashes() {
             LOGR("net: desync at epoch %u frame %u: ours %08X, theirs %08X", uint32_t(it->first >> 32),
                  uint32_t(it->first), mine->second, it->second);
             DumpTrace();
-            if (epoch == g.epoch && epoch % 2 == 0) {  // a fight (the menus' loads part harmlessly)
+            if (epoch == g.epoch && g.fight) {  // a fight (the menus part harmlessly)
                 if (!g.resync_on) {
                 } else if (g.side == 1) g.resync_want = g.resyncs + 1;
                 else if (!g.resync_frame) ScheduleResync();
@@ -597,12 +638,18 @@ void Step(int poller) {
     // point of the game on both sides, whatever the frame counts of the load before it
     static uint32_t prev_time = 0;
     const uint32_t time = kernel::R32(0x37DE1C);
-    const bool edge = (prev_time == 0) != (time == 0) && g.frames_total > 0;
+    // and a menu screen starts one when it comes up (FeInitScreen): a press made while one side still loads it would
+    // otherwise reach the old screen there and the new one on the other side
+    const bool time_edge = (prev_time == 0) != (time == 0);
+    const bool screen_edge = g.screen_edge;
+    g.screen_edge = false;
+    const bool edge = (time_edge || screen_edge) && g.frames_total > 0;
     prev_time = time;
     if (edge) {
         g.prev_closed = g.frame;
+        g.fight = time != 0;
         LOGR("net: epoch %u ends at frame %u (%s), epoch %u starts", g.epoch, g.frame,
-             time ? "a fight starts" : "the fight ends", g.epoch + 1);
+             time_edge ? (time ? "a fight starts" : "the fight ends") : "a screen came up", g.epoch + 1);
         g.epoch++;
         g.frame = 0;
         g.resync_want = 0;
@@ -612,7 +659,7 @@ void Step(int poller) {
     g.frame++;
     g.frames_total++;
     // a new epoch (a load just ended): the load drew random numbers on a clock, so side 1 takes side 0's state
-    if (g.frame == 1 && g.epoch > 1) {
+    if (g.frame == 1 && (g.epoch > 1 || g.lan)) {
         if (g.side == 0) {
             for (int k = 0; k < kRng; k++) g.my_rng[k] = kernel::R32(kRngAt[k]);
             // the input delay: half the round trip at its recent peak, plus 30 ms for a lost packet's resend, in 20 ms
@@ -659,22 +706,29 @@ void Step(int poller) {
     }
     // a survey: in a fight, a little after the bell and every minute, the pages apart while in step; both sides
     // stop for it at the same frame
-    if (g.resync_on && g.epoch % 2 == 0 && !g.resync_frame &&
+    if (g.resync_on && g.fight && !g.resync_frame &&
         (g.frame == 300 || g.frame % 3000 == 0 || (g.survey_frame && g.frame == uint32_t(g.survey_frame))))
         Resync(true);
-    if (g.poke_frame && g.side == 1 && g.epoch == 2 && g.frame == uint32_t(g.poke_frame)) {
+    if (g.poke_frame && g.side == 1 && g.fight && g.frame == uint32_t(g.poke_frame)) {
         kernel::W32(0x351FB8, kernel::R32(0x351FB8) ^ 0x5A5A5A5A);  // a fight random stream, spoilt
         LOGR("net: FN2_NET_POKE: spoilt random stream 1 at epoch 2 frame %u", g.frame);
     }
     const uint32_t hash = StateHash();
     // an epoch's first frames still hold the frame before it, which differs: compared from the frame after the delay
-    if (g.epoch == 1 || g.frame > uint32_t(g.delay) + 1) g.my_hash[Key(g.epoch, g.frame)] = hash;
+    if (g.frame > uint32_t(g.delay) + 1) g.my_hash[Key(g.epoch, g.frame)] = hash;
     if (g.frame == 1)
         for (uint32_t f = 1; f <= uint32_t(g.delay); f++) g.mine[f] = In{};
     t_capturing = true;
     const input::Pad local = input::Poll(0);
     t_capturing = false;
-    g.mine[g.frame + g.delay] = FromPad(local);
+    In in = FromPad(local);
+    // a LAN session starts with the popup's press often still held: our controller counts once it has been let go
+    if (g.lan_hold) {
+        const bool rest = !in.buttons && std::all_of(in.analog, in.analog + 8, [](uint8_t a) { return a < 32; });
+        if (rest) g.lan_hold = false;
+        else in = In{};
+    }
+    g.mine[g.frame + g.delay] = in;
     const auto start = std::chrono::steady_clock::now();
     auto last_send = start - std::chrono::seconds(1);
     auto last_note = start;
@@ -698,6 +752,8 @@ void Step(int poller) {
     CheckHashes();
     g.cur[g.side] = g.mine[g.frame];
     g.cur[1 - g.side] = theirs;
+    // a LAN session's first epoch only leaves the title menu (the popup's press may still be held): nothing pressed
+    if (g.lan && g.epoch == 1) g.cur[0] = g.cur[1] = In{};
     if (g.frame > 64) g.mine.erase(g.mine.begin(), g.mine.lower_bound(g.frame - 64));
     g.theirs.erase(g.theirs.begin(), g.theirs.lower_bound(Key(g.epoch, g.frame > 64 ? g.frame - 64 : 0)));
     if (g.frames_total % 500 == 0) {
@@ -731,7 +787,12 @@ std::string GuestStack(uint32_t esp) {
     char b[16];
     for (uint32_t at = esp; at < esp + 0x400 && (at & 0xFFFF) != 0; at += 4) {  // not past the stack's 64 KB
         const uint32_t v = kernel::R32(at);
-        if (v >= 0x11000 && v < 0x2C4000 && *(const uint8_t*)kernel::HostPtr(v - 5) == 0xE8) {
+        auto at_ = [&](uint32_t k) { return *(const uint8_t*)kernel::HostPtr(v - k); };
+        const auto modrm2 = [](uint8_t m) { return (m & 0x38) == 0x10; };  // FF /2: call
+        if (v >= 0x11000 && v < 0x2C4000 &&
+            (at_(5) == 0xE8 || (at_(2) == 0xFF && modrm2(at_(1)) && (at_(1) >> 6) != 1 && (at_(1) >> 6) != 2) ||
+             (at_(3) == 0xFF && modrm2(at_(2)) && (at_(2) >> 6) == 1) ||
+             (at_(6) == 0xFF && modrm2(at_(5)) && ((at_(5) >> 6) == 2 || at_(5) == 0x15)))) {
             std::snprintf(b, sizeof b, " %X", v);
             s += b;
         }
@@ -742,7 +803,8 @@ std::string GuestStack(uint32_t esp) {
 // FN2_NET_TRACE: a scripted scene told to end (0x146560 sets its +0x6C; 0x1483C0 then ends it), and from where
 void NoteSceneEnd(uint32_t obj, uint32_t esp) {
     if (!TraceOn()) return;
-    LOGR("net: scene %08X told to end at e %u f %u, stack%s", obj, g.epoch, g.frame, GuestStack(esp).c_str());
+    LOGR("net: scene %08X told to end at step %d, e %u f %u, stack%s", obj, int32_t(kernel::R32(obj + 0x54)), g.epoch,
+         g.frame, GuestStack(esp).c_str());
 }
 
 // FN2_NET_TRACE: a scripted scene's tick (0x148CF0): its state +0x4C/+0x50, step +0x54 of [+0x40]+8, waits +0x1B4/+0x1B8
@@ -752,11 +814,37 @@ void NoteScene(uint32_t obj) {
     const uint32_t list = kernel::R32(obj + 0x40);
     const std::array<uint32_t, 5> now{kernel::R32(obj + 0x4C), kernel::R32(obj + 0x50), kernel::R32(obj + 0x1B4),
                                        kernel::R32(obj + 0x1B8), list ? kernel::R32(list + 8) : 0};
+    {  // an event's first step or length changed while the scene runs
+        static std::map<uint32_t, std::vector<uint32_t>> ev;
+        std::vector<uint32_t> cur;
+        const uint32_t n = list ? std::min<uint32_t>(kernel::R32(list + 0x10), 64) : 0, at = kernel::R32(obj + 0x44);
+        for (uint32_t k = 0; k < n; k++) cur.push_back(kernel::R32(at + k * 0x18 + 4)), cur.push_back(kernel::R32(at + k * 0x18 + 8));
+        auto& old = ev[obj];
+        if (old.size() == cur.size() && now[0] == 3)
+            for (size_t k = 0; k < cur.size(); k += 2)
+                if (old[k] != cur[k] || old[k + 1] != cur[k + 1])
+                    LOGR("net: scene %08X event %zu (%08X) now %d+%d, was %d+%d, at step %d, e %u f %u", obj, k / 2,
+                         at + uint32_t(k / 2) * 0x18, int32_t(cur[k]), int32_t(cur[k + 1]), int32_t(old[k]),
+                         int32_t(old[k + 1]), int32_t(kernel::R32(obj + 0x54)), g.epoch, g.frame);
+        old = cur;
+    }
     auto& was = seen[obj];
     if (was == now) return;
     was = now;
     LOGR("net: scene %08X state %d next %d wait %X count %d steps %d at step %d, e %u f %u", obj, int32_t(now[0]),
          int32_t(now[1]), now[2], int32_t(now[3]), int32_t(now[4]), int32_t(kernel::R32(obj + 0x54)), g.epoch, g.frame);
+    if (now[0] == 3 && list) {  // its events: kind, first step, steps, and what they carry (+0x14's kind byte +0x25)
+        const uint32_t n = std::min<uint32_t>(kernel::R32(list + 0x10), 64), at = kernel::R32(obj + 0x44);
+        std::string t;
+        char b[64];
+        for (uint32_t k = 0; k < n; k++) {
+            const uint32_t e = at + k * 0x18, d = kernel::R32(e + 0x14);
+            std::snprintf(b, sizeof b, " %u:%d+%d/%X/%u", kernel::R32(e), int32_t(kernel::R32(e + 4)),
+                          int32_t(kernel::R32(e + 8)), kernel::R32(e + 0xC), d ? *(uint8_t*)kernel::HostPtr(d + 0x25) : 0);
+            t += b;
+        }
+        LOGR("net: scene %08X events%s", obj, t.c_str());
+    }
 }
 
 void NoteFlow(uint32_t obj, uint32_t esp) {
@@ -818,6 +906,239 @@ bool On() {
     return g.on;
 }
 
+// LAN PLAY (the title menu's popup, menus.cpp). The host listens on UDP port 41950 (FN2_NET_PORT=another); a joining
+// copy calls out from a port of its own to the whole network (broadcast), to this PC (another copy on it) and to
+// FN2_NET_JOIN's address when set (a VPN, the internet), until a host answers it. A host takes the first caller of
+// its own build; both begin a session at their next menu frame, the host as side 0 (port 0, the red corner's
+// controller), the joiner side 1. In its first frame both leave the popup for Play Now's controller select, so
+// their menus run from one point with the same two controllers; epoch 1 then hands over the random state as later
+// ones do (the menus' own state, such as the profile, still differs: harmless there).
+namespace {
+constexpr uint32_t kLanMagic = 0x4C324E46;
+constexpr uint32_t kLanVersion = uint32_t(sizeof(Packet)) * 100 + kRng;  // a copy of another build is not taken
+struct LanHello {
+    uint32_t magic, kind, version, nonce;  // kind 1: a joiner looking, 2: the host taking it
+};
+struct Lan {
+    int role = 0;  // 1 host, 2 joiner
+    uint32_t nonce = 0;
+    uint16_t port = 41950;
+    std::chrono::steady_clock::time_point last{};
+    sockaddr_in join_to{};  // FN2_NET_JOIN
+} lan;
+
+void LanBegin(int side, const sockaddr_in& peer) {
+    g.side = side;
+    g.peer = peer;
+    g.on = g.lan = g.lan_enter = true;
+    g.fight = g.screen_edge = false;
+    g.lan_hold = true;
+    g.epoch = 1, g.frame = 0, g.frames_total = 0, g.prev_closed = 0;
+    g.mine.clear(), g.theirs.clear(), g.my_hash.clear(), g.their_hash.clear(), g.their_closed.clear();
+    g.their_rng.clear(), g.their_delay.clear(), g.rtt.clear();
+    char ip[64] = {};
+    inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
+    LOGR("net: LAN session begins: side %d, the other copy at %s:%u", side, ip, ntohs(peer.sin_port));
+}
+
+bool LanSocket(uint16_t port) {
+    static bool wsa = false;
+    if (!wsa) {
+        WSADATA w;
+        WSAStartup(MAKEWORD(2, 2), &w);
+        wsa = true;
+    }
+    if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+    g.sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    sockaddr_in me{};
+    me.sin_family = AF_INET;
+    me.sin_port = htons(port);
+    me.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(g.sock, (sockaddr*)&me, sizeof me)) {
+        LOGR("net: LAN: cannot bind UDP port %u (%d)", port, WSAGetLastError());
+        closesocket(g.sock);
+        g.sock = INVALID_SOCKET;
+        return false;
+    }
+    u_long nb = 1;
+    ioctlsocket(g.sock, FIONBIO, &nb);
+    BOOL yes = TRUE;
+    setsockopt(g.sock, SOL_SOCKET, SO_BROADCAST, (const char*)&yes, sizeof yes);
+    return true;
+}
+
+void LanSend(uint32_t kind, uint32_t nonce, const sockaddr_in& to) {
+    const LanHello h{kLanMagic, kind, kLanVersion, nonce};
+    sendto(g.sock, (const char*)&h, sizeof h, 0, (const sockaddr*)&to, sizeof to);
+}
+
+sockaddr_in LanAddr(uint32_t ip_host_order, uint16_t port) {
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(port);
+    a.sin_addr.s_addr = htonl(ip_host_order);
+    return a;
+}
+
+// a packet that is not a lockstep one, in a session: the joiner still calling (the host's answer was lost)
+void LanStray(const void* p, int n, const sockaddr_in& from) {
+    if (!g.lan || g.side != 0 || n != int(sizeof(LanHello))) return;
+    const LanHello& h = *static_cast<const LanHello*>(p);
+    if (h.magic == kLanMagic && h.kind == 1 && h.nonce == lan.nonce) LanSend(2, h.nonce, from);
+}
+}  // namespace
+
+
+bool LanHost(std::string& address) {
+    Init();
+    if (g.on) return false;
+    if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
+    if (!LanSocket(lan.port)) return false;
+    lan.role = 1;
+    address.clear();
+    char host[256] = {};
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    if (!gethostname(host, sizeof host) && !getaddrinfo(host, nullptr, &hints, &res)) {
+        for (addrinfo* a = res; a; a = a->ai_next) {
+            char ip[64] = {};
+            inet_ntop(AF_INET, &((sockaddr_in*)a->ai_addr)->sin_addr, ip, sizeof ip);
+            if (std::strncmp(ip, "127.", 4)) address += (address.empty() ? "" : ", ") + std::string(ip);
+        }
+        freeaddrinfo(res);
+    }
+    LOGR("net: LAN: hosting on UDP port %u (this PC: %s)", lan.port, address.c_str());
+    return true;
+}
+
+bool LanJoin() {
+    Init();
+    if (g.on) return false;
+    if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
+    if (!LanSocket(0)) return false;
+    lan.role = 2;
+    lan.nonce = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1;
+    lan.join_to = {};
+    if (const char* j = std::getenv("FN2_NET_JOIN")) {
+        lan.join_to.sin_family = AF_INET;
+        lan.join_to.sin_port = htons(lan.port);
+        if (inet_pton(AF_INET, j, &lan.join_to.sin_addr) != 1) lan.join_to = {};
+    }
+    lan.last = {};
+    LOGR("net: LAN: looking for a host on UDP port %u", lan.port);
+    return true;
+}
+
+void LanCancel() {
+    if (g.on || !lan.role) return;
+    lan.role = 0;
+    if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+    g.sock = INVALID_SOCKET;
+    LOGR("net: LAN: cancelled");
+}
+
+bool LanLinked() { return g.on && g.lan; }
+
+// screens.cpp: FeInitScreen (a menu screen came up)
+void ScreenChanged() {
+    if (g.on) g.screen_edge = true;
+}
+
+// a session's first frame (menus' pad update, both sides): the popup closed and Play Now's controller select, through
+// the game's own call of ActionScript by name (0x19EDF0, cdecl: name, 0, object path or 0, count, string arguments)
+void LanEnter(X86Context& ctx) {
+    if (!g.lan_enter) return;
+    g.lan_enter = false;
+    static uint32_t buf = 0;
+    if (!buf) buf = mem::AllocSystem(256);
+    auto put = [](uint32_t at, const char* s) {
+        std::memcpy(kernel::HostPtr(buf + at), s, std::strlen(s) + 1);
+        return buf + at;
+    };
+    const uint32_t closed = kernel::CallGuest(ctx, 0x19EDF0, {put(0, "close"), 0, put(32, "_root.gStdPopup"), 0});
+    const char* go = std::getenv("FN2_LAN_GO") ? std::getenv("FN2_LAN_GO") : "goPlayNow";
+    const char* in = std::getenv("FN2_LAN_IN") ? std::getenv("FN2_LAN_IN") : "_root.gMainScreen";
+    const uint32_t went = kernel::CallGuest(ctx, 0x19EDF0, {put(64, go), 0, *in ? put(128, in) : 0, 0});
+    LOGR("net: LAN: close -> %X, %s in %s -> %X", closed, go, in, went);
+    fn2::LanMenuLinked();
+    LOGR("net: LAN: the popup closed, to controller select (epoch %u frame %u)", g.epoch, g.frame);
+    Speak(g.side == 0 ? "A player joined. You are player one." : "Joined the fight. You are player two.");
+}
+
+// each menu frame while hosting or looking, before a session
+void LanPoll() {
+    if (!lan.role || g.on || g.sock == INVALID_SOCKET) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (lan.role == 2 && now - lan.last >= std::chrono::milliseconds(250)) {
+        lan.last = now;
+        LanSend(1, lan.nonce, LanAddr(INADDR_BROADCAST, lan.port));
+        LanSend(1, lan.nonce, LanAddr(INADDR_LOOPBACK, lan.port));
+        if (lan.join_to.sin_family) LanSend(1, lan.nonce, lan.join_to);
+    }
+    LanHello h;
+    for (;;) {
+        sockaddr_in from{};
+        int from_len = sizeof from;
+        const int n = recvfrom(g.sock, (char*)&h, sizeof h, 0, (sockaddr*)&from, &from_len);
+        if (n < 0) return;
+        if (n != int(sizeof h) || h.magic != kLanMagic) continue;
+        if (h.version != kLanVersion) {
+            LOGR("net: LAN: a copy of another build called (version %u, ours %u)", h.version, kLanVersion);
+            continue;
+        }
+        if (lan.role == 1 && h.kind == 1) {
+            lan.nonce = h.nonce;
+            for (int k = 0; k < 3; k++) LanSend(2, h.nonce, from);
+            return LanBegin(0, from);
+        }
+        if (lan.role == 2 && h.kind == 2 && h.nonce == lan.nonce) return LanBegin(1, from);
+    }
+}
+
+// a commentary pick's stream 0: the game frame and its count of picks, hashed with the match's seed
+uint32_t PickSeed() {
+    static uint32_t frame = ~0u, epoch = 0, n = 0;
+    if (frame != g.frame || epoch != g.epoch) frame = g.frame, epoch = g.epoch, n = 0;
+    uint32_t h = 2166136261u;
+    const uint32_t parts[4] = {Seed(), g.epoch, g.frame, n++};
+    h = Fnv(h, parts, sizeof parts);
+    return h;
+}
+
+// a value the game takes from a clock (how far a sound has played...) in the middle of a frame: side 0's, on both
+// sides. Side 1 waits for it; side 0 has stepped that far, as side 1 cannot be past side 0's input.
+uint32_t Agree(uint32_t mine, const char* what) {
+    if (g.shared_frame != g.frame) g.shared_frame = g.frame, g.shared_index = 0;
+    const uint32_t index = g.shared_index++;
+    if (g.side == 0) {
+        g.shared_out.push_back({g.epoch, g.frame, index, mine});
+        if (g.shared_out.size() > 4) g.shared_out.pop_front();
+        for (int k = 0; k < 3; k++) Send(0, false), Sleep(0);  // out now, and in every packet after
+        return mine;
+    }
+    const std::array<uint32_t, 3> key{g.epoch, g.frame, index};
+    const auto start = std::chrono::steady_clock::now();
+    auto last_send = start - std::chrono::seconds(1);
+    for (;;) {
+        Receive();
+        auto it = g.shared_in.find(key);
+        if (it != g.shared_in.end()) {
+            const uint32_t v = it->second;
+            g.shared_in.erase(g.shared_in.begin(), g.shared_in.upper_bound(key));
+            if (v != mine) LOGR("net: %s at epoch %u frame %u: %d here, %d on side 0, taken", what, g.epoch, g.frame,
+                                int32_t(mine), int32_t(v));
+            return v;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - start > std::chrono::seconds(5)) {
+            LOGR("net: %s at epoch %u frame %u: no word from side 0, ours kept", what, g.epoch, g.frame);
+            return mine;
+        }
+        if (now - last_send >= std::chrono::milliseconds(4)) Send(0, false), last_send = now;
+        Sleep(1);
+    }
+}
+
 void StartWatch();
 void FrameStart(int poller) {
     StartWatch();
@@ -851,8 +1172,13 @@ X86_FUNC(sub_000CD910) {
 
 X86_EXTERN_FUNC(__imp__sub_000935A0);
 X86_FUNC(sub_000935A0) {
-    if (!fn2::net::On() || t_side_poll) return __imp__sub_000935A0(ctx, base);
+    if (t_side_poll) return __imp__sub_000935A0(ctx, base);
+    if (!fn2::net::On()) {
+        fn2::net::LanPoll();
+        return __imp__sub_000935A0(ctx, base);
+    }
     fn2::net::FrameStart(1);
+    fn2::net::LanEnter(ctx);
     __imp__sub_000935A0(ctx, base);
     fn2::net::FrameEnd();
 }
@@ -923,11 +1249,22 @@ X86_FUNC(sub_00168080) {
 // 0x39D270 and 0x39D274 and calls the table at 0x39D24C (empty in this game). In a net game it only waits: Step counts
 // the ticks, per frame.
 X86_EXTERN_FUNC(__imp__sub_002346C0);
+// (A session can begin later, from the title menu: the thread checks at each tick.)
 X86_FUNC(sub_002346C0) {
-    if (!fn2::net::On()) return __imp__sub_002346C0(ctx, base);
-    LOGR("net: the game's clock counts frames, not time");
-    do kernel::CallGuest(ctx, 0x234C50, {0x39D2AC});
-    while (kernel::R32(0x39D2BC));
+    bool said = false;
+    kernel::CallGuest(ctx, 0x234C50, {0x39D2AC});
+    while (kernel::R32(0x39D2BC)) {
+        if (!fn2::net::On()) {
+            kernel::W32(0x39D270, kernel::R32(0x39D270) + 1);
+            kernel::W32(0x39D274, kernel::R32(0x39D274) + 1);
+            for (uint32_t at = 0x39D24C; at < 0x39D26C; at += 4)
+                if (const uint32_t fn = kernel::R32(at)) kernel::CallGuest(ctx, fn, {});
+        } else if (!said) {
+            LOGR("net: the game's clock counts frames, not time");
+            said = true;
+        }
+        kernel::CallGuest(ctx, 0x234C50, {0x39D2AC});
+    }
     kernel::W32(0x39D26C, 0);
 }
 
@@ -1059,4 +1396,33 @@ X86_FUNC(sub_00148CF0) {
     const uint32_t obj = ctx.ecx;
     __imp__sub_00148CF0(ctx, base);
     if (fn2::net::On()) fn2::net::NoteScene(obj);
+}
+
+// 0x148F90 starts a scripted scene's speech event; 0x149150 then moves the scene's end to fit how long the speech has
+// left (0x169EF0, 0x193060: the sound stream's position, a clock), unless its mode (+0x24) is 1. The US game's online
+// mode sets it to 1 (0x150860 there, game modes 6 and 7), so its corner scenes run to their script: the same here.
+namespace fn2::net {
+uint32_t Agree(uint32_t mine, const char* what);
+}
+X86_EXTERN_FUNC(__imp__sub_00148F90);
+X86_FUNC(sub_00148F90) {
+    const uint32_t obj = ctx.ecx;
+    __imp__sub_00148F90(ctx, base);
+    if (fn2::net::On()) kernel::W32(obj + 0x24, 1);
+}
+
+// 0x109FD0 picks a commentary line, drawing from random stream 0 (0x351FB4), which presentation also draws from on
+// each machine's own timing, so the two sides' stream 0 differ and so would their lines. In a net game each pick
+// draws from a stream 0 made from the game frame it happens on (and how many picks before it in that frame), the same
+// on both sides, and the real stream 0 is put back after.
+namespace fn2::net {
+uint32_t PickSeed();
+}
+X86_EXTERN_FUNC(__imp__sub_00109FD0);
+X86_FUNC(sub_00109FD0) {
+    if (!fn2::net::On()) return __imp__sub_00109FD0(ctx, base);
+    const uint32_t saved = kernel::R32(0x351FB4);
+    kernel::W32(0x351FB4, fn2::net::PickSeed());
+    __imp__sub_00109FD0(ctx, base);
+    kernel::W32(0x351FB4, saved);
 }

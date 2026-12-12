@@ -11,6 +11,9 @@
 
 namespace fn2 {
 void PcPageScreen(const std::string& screen);  // pc_page.cpp
+namespace net {
+void ScreenChanged();  // netplay.cpp
+}
 namespace {
 std::mutex g_lock;
 std::string g_screen;
@@ -32,5 +35,6 @@ X86_FUNC(sub_0009A880) {
     }
     LOGR("fn2: screen %s", screen.c_str());
     fn2::PcPageScreen(screen);
+    fn2::net::ScreenChanged();
     __imp__sub_0009A880(ctx, base);
 }

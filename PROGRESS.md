@@ -19,6 +19,18 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-12 - LAN play: LAN PLAY on the title menu, host and join
+- Title menu: the sixth row is LAN PLAY (popup HOST / JOIN); Quit Game moved to B on the title menu (its own popup).
+  goPlayOnline/goOnline/goCareer rewritten so each choice is a callGF name seen at the function table's lookup
+  (menus.cpp); popup texts are our buffers (the movie caches string items after the first read).
+- Host listens on UDP 41950; joiner broadcasts (and calls 127.0.0.1, FN2_NET_JOIN); on link both close the popup and
+  call goPlayNow on the session's first frame. Tested on two copies: host is player 1 (blue), joiner player 2 (red).
+- Each menu screen coming up (FeInitScreen) now starts an epoch, a sync point; a held Join press is ignored until let
+  go. Fights are flagged by g.fight, not epoch parity. Corner scene: US-style fixed script ([obj+0x24]=1, 0x148F90).
+- Checksum covers both boxers (0x138 bytes at +0x130, as US 0x1067E0): 70,600 frames, 10 round breaks in step.
+  Commentary picks (0x109FD0) draw from a per-frame shared stream 0 (built, untested).
+- Next: drive a whole LAN fight (boxers, venue, cutman, training); host picks the rules; boxer transfer; Mac.
+
 ### 2026-12-12 - LAN play: bad networks, adaptive input delay, a resync that is not safe yet
 - FN2_NET_LOSS=percent and FN2_NET_LAG=ms make the sender drop and hold packets, to test a bad network on one PC.
   Lockstep never parts over loss (each packet repeats the last 8 frames of input), it waits. 10% loss alone or 40 ms
