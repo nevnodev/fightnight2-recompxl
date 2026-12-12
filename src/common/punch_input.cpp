@@ -14,9 +14,9 @@
 // Punch keys, by controller 1's configuration (My Corner > Options > Controls; src/game/controls.cpp reads it):
 //   CONFIG 3 to 6 (button punches): U X (left straight), I Y (right straight), J A (left hook), K B (right hook),
 //     M X+A (left uppercut), comma Y+B (right uppercut), each held for at least kButtonSteps of the game's steps.
-//     With Ctrl, the punch's stick motion instead (the right stick's Total Punch Control, haymakers included; on
+//     With Space, the punch's stick motion instead (the right stick's Total Punch Control, haymakers included; on
 //     CONFIG 5 and 6 the stick only punches with RT, "PUNCH", held, so RT is held through it).
-//   CONFIG 1 and 2 (Total Punch Control): each key plays its punch's stick motion (kPaths); with Ctrl the haymaker's.
+//   CONFIG 1 and 2 (Total Punch Control): each key plays its punch's stick motion (kPaths); with Space the haymaker's.
 //   Shift is LT in every configuration already (lean, body punches; default_keys), so Shift with a key goes to the body.
 // A key bound to something else in Controls keeps that binding. Nothing while the on-screen keyboard is open.
 //
@@ -182,6 +182,7 @@ std::vector<uint16_t> KeyVks(const std::string& names) {
         if (j == std::string::npos) j = names.size();
         const std::string n = names.substr(i, j - i);
         if (n == "RCTRL") v.push_back(0xA3);
+        else if (n == "LCTRL") v.push_back(0xA2);
         else if (n == "SPACE") v.push_back(0x20);
         else if (n.size() == 2 && n[0] == 'N' && n[1] >= '0' && n[1] <= '9') v.push_back(uint16_t(0x60 + (n[1] - '0')));
         i = j + 1;
@@ -408,26 +409,29 @@ constexpr Path kPaths[kPunches] = {
     {{{0, -1, 2}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
     {{{0, -1, 2}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
 };
-// Ctrl: a fully wound-up hook or uppercut, which the game's tips say is what makes a haymaker ("fully wind up your
-// hooks and uppercuts", xloc_gm 12514). A hook's roll starts from the far side and comes round under (the trace reads
-// it as the same hook); an uppercut is held low first. Straights have no haymaker: Ctrl leaves them as they are. That
-// the game scores these as haymakers is not confirmed yet (PROGRESS.md 2026-12-12): its "HAYMAKER!" never showed in the
-// test fights, which also never showed it for any other motion tried.
+// Space: the haymaker, a fully wound-up hook or uppercut ("fully wind up your hooks and uppercuts", xloc_gm 12514; the
+// owner: a direction, down, and up). The recognizer (0x124BB) keeps a wind-up in the input slot's +0x6C (a float, 0
+// to 1): how far the stick has gone back from where it came into the punch's zone (the punch table 0x2D4B30: +0x10,
+// 0x200 = 45 degrees, is full), away from the punch's roll. So the stick comes into the punch's zone, goes back down
+// past it, and rolls up from there: the left hook from the left down to straight down and back up over the left (the
+// slot trace: wind-up 1.0 as the hook goes, against 0 for the old path from the far side, which came into the zone
+// from below); an uppercut from its low side past straight down and back up its own side (the left one from just left of
+// straight down: from down-left the game throws it at once, unwound). Straights have none.
 constexpr Path kHaymakers[kPunches] = {
     {{{-kD, kD, 3}}},
     {{{kD, kD, 3}}},
-    {{{1, 0, 3}, {kD, -kD, 1}, {0, -1, 1}, {-kD, -kD, 1}, {-1, 0, 2}, {-kD, kD, 1}, {-0.38f, 0.92f, 2}}},
-    {{{-1, 0, 3}, {-kD, -kD, 1}, {0, -1, 1}, {kD, -kD, 1}, {1, 0, 2}, {kD, kD, 1}, {0.38f, 0.92f, 2}}},
-    {{{0, -1, 15}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
-    {{{0, -1, 15}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
+    {{{-1, 0, 4}, {-kD, -kD, 2}, {0, -1, 4}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {-0.38f, 0.92f, 2}}},
+    {{{1, 0, 4}, {kD, -kD, 2}, {0, -1, 4}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0.38f, 0.92f, 2}}},
+    {{{-0.38f, -0.92f, 4}, {kD, -kD, 4}, {0, -1, 1}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
+    {{{kD, -kD, 4}, {-0.38f, -0.92f, 4}, {0, -1, 1}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
 };
 constexpr uint16_t kKeys[kPunches] = {'U', 'I', 'J', 'K', 'M', 0xBC /* VK_OEM_COMMA */};
 constexpr uint32_t kScriptKeys[kPunches] = {kSkU, kSkI, kSkJ, kSkK, kSkM, kSkComma};
 // the number pad as well (NumLock on), in rows of three: 7 9 straights, 4 6 hooks, 1 3 uppercuts
 constexpr uint16_t kPadKeys[kPunches] = {0x67, 0x69, 0x64, 0x66, 0x61, 0x63};
-constexpr uint16_t kCtrl = 0xA2;       // VK_LCONTROL: the haymaker
-constexpr uint16_t kSpace = 0x20;      // Space: the haymaker too (the left thumb rests on it)
-constexpr uint16_t kBlockKey = 0xA3;   // VK_RCONTROL: block, aimed with the number pad
+constexpr uint16_t kSpace = 0x20;      // Space: the haymaker (the left thumb rests on it; left Ctrl was, before)
+constexpr uint16_t kBlockKeys[] = {0xA3, 0xA2};  // VK_RCONTROL, VK_LCONTROL: block, aimed with the number pad (left
+                                                 // Ctrl for keyboards without the right one: Mac laptops)
 // Right Ctrl held blocks: on CONFIG 1-4 it holds RT (block) with the right stick pointed by the number pad's top
 // row 7 8 9 (up-left, up, up-right) or its middle row 4 5 6 (down-left, down, down-right): straight up and down guard
 // the head and the body, the diagonals parry. CONFIG 5 and 6 block with the right stick alone (RT punches there), so
@@ -522,7 +526,9 @@ void PunchKeys(input::Pad& pad) {
     std::lock_guard<std::mutex> hold(g_lock);
     const Clock::time_point now = Clock::now();
     const int config = ControllerConfig(0);
-    if (keys_live && Down(kBlockKey) && !BoundElsewhere(kBlockKey)) {
+    bool block = false;
+    for (uint16_t k : kBlockKeys) block = block || (Down(k) && !BoundElsewhere(k));
+    if (keys_live && block) {
         g_playing = g_queued = {};
         g_resting = false;
         g_down.fill(true);  // a punch key held on letting go does not throw
@@ -538,7 +544,7 @@ void PunchKeys(input::Pad& pad) {
         return;
     }
     if (keys_live) {
-        const bool ctrl = (sk & kSkCtrl) || Down(kCtrl) || (Down(kSpace) && !BoundElsewhere(kSpace));
+        const bool ctrl = (sk & kSkCtrl) || (Down(kSpace) && !BoundElsewhere(kSpace));
         for (int p = 0; p < kPunches; p++) {
             const bool d = (sk & kScriptKeys[p]) || (Down(kKeys[p]) && !BoundElsewhere(kKeys[p])) ||
                            (Down(kPadKeys[p]) && !BoundElsewhere(kPadKeys[p]));

@@ -111,19 +111,21 @@ X86_FUNC(sub_00011C00) {
     static uint32_t last = 0;
     const uint32_t slot = self + port * 0x58;
     if (std::getenv("FN2_SLOT_TRACE")) {  // the whole slot on each change (research)
-        static uint32_t prev[22] = {};
-        uint32_t now[22];
-        for (int i = 0; i < 22; i++) now[i] = kernel::R32(slot + i * 4);
+        static uint32_t prev[32] = {};
+        uint32_t now[32];
+        for (int i = 0; i < 32; i++) now[i] = kernel::R32(slot + i * 4);
         if (std::memcmp(now, prev, sizeof now)) {
             std::memcpy(prev, now, sizeof now);
-            char line[22 * 9 + 1];
-            for (int i = 0; i < 22; i++) std::snprintf(line + i * 9, 10, "%08x ", now[i]);
+            char line[32 * 9 + 1];
+            for (int i = 0; i < 32; i++) std::snprintf(line + i * 9, 10, "%08x ", now[i]);
             LOGR("kbm: slot %s", line);
         }
     }
     const uint32_t actions = kernel::R32(slot + 0x1C);
     if (actions == last) return;
     last = actions;
-    LOGR("kbm: actions %08x config %d [%s] stick mag %d ang %d", actions, fn2::ControllerConfig(0),
-         fn2::ActionNames(actions).c_str(), int32_t(kernel::R32(slot + 0x48)), int32_t(kernel::R32(slot + 0x44)));
+    // +0x6C: the wind-up (0 to 1) the recognizer keeps for a hook or uppercut, 1 for a haymaker (punch_input.cpp)
+    LOGR("kbm: actions %08x config %d [%s] stick mag %d ang %d wind-up %.2f", actions, fn2::ControllerConfig(0),
+         fn2::ActionNames(actions).c_str(), int32_t(kernel::R32(slot + 0x48)), int32_t(kernel::R32(slot + 0x44)),
+         double(kernel::G<float>(slot + 0x6C)));
 }
