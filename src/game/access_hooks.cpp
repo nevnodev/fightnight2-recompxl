@@ -2,11 +2,13 @@
 // at, and the return value to the log. Nothing is spoken; this is to learn where screen names, focus and item text go.
 #include "game/access.h"
 
+#include "core/log.h"
 #include "kernel/memory.h"
 
 namespace fn2 {  // menus.cpp: the LAN popup's texts
 uint32_t PopupTextSet(uint32_t obj, const char* id);
 void PopupTextDone(uint32_t obj, uint32_t own);
+bool InputTrace();  // controls.cpp: FN2_INPUT_TRACE
 }  // namespace fn2
 
 // guest addresses come from the generated code in compiler/work/FightNight2 (see the notes in README.md)
@@ -884,6 +886,7 @@ static void Game(int i, X86Regs* ctx, uint8_t* base) {
         g_orig[i](ctx, base);
         wsprintfA(line, "GETSTR id=%u (%X)", a3, a3);
         GameLine(i, line);
+        if (fn2::InputTrace() && (a3 == 563 || a3 == 12520 || a3 == 6010)) LOGR("kbm: the game says string %u", a3);
         if (a3 == 0x104) MenuOnGameTitle("Game paused");
         if (a3 == 902) g_selctl_n = 0, g_selctl_open = 0, g_selctl_live = 0;  // select controller is being built (BLUE CORNER first)
         if (a3 == 251 && g_selctl_n == 4) g_selctl_open = 1;

@@ -1,27 +1,41 @@
-// Keyboard and mouse punching (Total Punch Control) for controller 1.
+// Keyboard and mouse punching for controller 1.
 //
 // The mouse in a fight (GameInfo::mouse_direct: the runtime leaves the mouse to this file). Two ways, by the
 // mouse_punch setting:
-//   0 "Stick speed": the SDK's own mouse look, as before: how fast the mouse moves is how far the stick is pushed.
-//   1 "Stick position" (default, made for trackpads): the mouse moves a point on the stick's face. A stroke up-left is
-//     the stick pushed up-left and held there while the finger rests; sweeping round from the left to the top is the
-//     stick rolled round its rim, as Total Punch Control's hooks and uppercuts ask. When the mouse stops for kRestMs the
-//     stick springs back to the middle, so a punch is one stroke and a pause. Strokes past the rim slide along it.
+//   0 "Stick speed" (default): how fast the mouse moves is how far the stick is pushed, the way the SDK's mouse look
+//     always did, and the stick points the way the mouse moves. Once a stroke is under way the stick stays out (the
+//     push it reached fading slowly) for as long as the mouse keeps moving, even slowly, so a hook or uppercut's roll
+//     round the rim is one stroke: it drops to the middle only when the mouse stops (kStopMs).
+//   1 "Stick position" (for trackpads): the mouse moves a point on the stick's face. A stroke up-left is the stick
+//     pushed up-left and held there while the finger rests; sweeping round from the left to the top is the stick
+//     rolled round its rim, as Total Punch Control's hooks and uppercuts ask. When the mouse stops for kRestMs the stick
+//     springs back to the middle, so a punch is one stroke and a pause. Strokes past the rim slide along it.
 //
-// Punch keys play a punch's whole stick motion for you, the stick path the game reads as that punch (kPaths), so every
-// punch is one key: U and I the left and right jab (straight), J and K the left and right hook, M and comma the left and
-// right uppercut. Held with Ctrl, the haymaker of that punch (the pull back first). Held with Shift (LT, lean), to the
-// body, as on the pad. A path plays out over a few of the game's 50 a second steps; a key pressed meanwhile waits for
-// it, one at most.
+// Punch keys, by controller 1's configuration (My Corner > Options > Controls; src/game/controls.cpp reads it):
+//   CONFIG 3 to 6 (button punches): U X (left straight), I Y (right straight), J A (left hook), K B (right hook),
+//     M X+A (left uppercut), comma Y+B (right uppercut), each held for at least kButtonSteps of the game's steps.
+//     With Ctrl, the punch's stick motion instead (the right stick's Total Punch Control, haymakers included; on
+//     CONFIG 5 and 6 the stick only punches with RT, "PUNCH", held, so RT is held through it).
+//   CONFIG 1 and 2 (Total Punch Control): each key plays its punch's stick motion (kPaths); with Ctrl the haymaker's.
+//   Shift is LT in every configuration already (lean, body punches; default_keys), so Shift with a key goes to the body.
+// A key bound to something else in Controls keeps that binding. Nothing while the on-screen keyboard is open.
 //
-// Netplay: all of this becomes controller 1's report before net::NetPad, so the other copy is sent the stick as it came
-// out, not the mouse or the keys: both copies see the same input.
+// FN2_MOUSE_FILE=path: a scripted mouse and punch keys for tests (see Script below); FN2_INPUT_TRACE logs what the game
+// made of it (src/game/controls.cpp).
+//
+// Netplay: all of this becomes controller 1's report before net::NetPad, so the other copy is sent the stick and
+// buttons as they came out, not the mouse or the keys: both copies see the same input.
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -34,87 +48,321 @@
 
 namespace fn2 {
 
-uint32_t mouse_punch = 1;           // the setting: 0 stick speed (the old way), 1 stick position
+uint32_t mouse_punch = 0;           // the setting: 0 stick speed (the old way), 1 stick position
 bool punch_keys = true;             // the setting: the punch keys play punches
 bool KeyboardTypingOpen();          // src/game/typing.cpp: the on-screen keyboard takes the keys
+int ControllerConfig(int port);     // src/game/controls.cpp: CONFIG 1-6 as 0-5, -1 unknown
+void SetControllerConfig(int port, int config);  // src/game/controls.cpp: tests only
+uint32_t FightInputSteps();         // src/game/controls.cpp: the fight's input steps so far
 
 namespace {
 using Clock = std::chrono::steady_clock;
+float Ms(Clock::duration d) { return std::chrono::duration<float, std::milli>(d).count(); }
 
-// --- the mouse as the stick's position ---------------------------------------------------------------------------
-constexpr float kCountsFull = 360.0f;  // mouse counts from the middle to the rim at 100% sensitivity
-constexpr float kRestMs = 70.0f;       // the mouse still this long: the stick springs back
-constexpr float kReturnMs = 30.0f;     // ...over about this long
-constexpr float kInner = 0.12f;        // a point this near the middle reads as the middle
+constexpr float kFullRate = 2400.0f;  // counts a second at 100% sensitivity that are a full push (core/input.cpp)
 
-struct MouseStickState {
-    float x = 0, y = 0;  // -1 to 1, y up
-    Clock::time_point last_move = Clock::now(), last_poll = Clock::now();
+// --- the scripted mouse and keys (FN2_MOUSE_FILE) -----------------------------------------------------------------
+// One command a line, run in order from the first poll in a fight (or at once after "now"):
+//   rest MS               nothing for MS milliseconds
+//   move DX DY MS         the mouse moves DX, DY counts (y up) evenly over MS milliseconds
+//   arc DEG0 DEG1 R MS    the mouse moves along a circle's arc of radius R counts, from angle DEG0 to DEG1 (0 right,
+//                         90 up), over MS: its velocity turns as a hook's or an uppercut's roll does
+//   key K[+K..] MS        punch keys held for MS: U I J K M COMMA CTRL SHIFT
+//   mode N                the mouse_punch setting (0 speed, 1 position)
+//   config N              controller 1's configuration, CONFIG N (1-6), as if picked in Controls
+//   stick X Y MS          the right stick held at X, Y (-1 to 1, y up) for MS, for trying out stick motions
+//   walk X Y              the left stick held at X, Y from now on (0 0 lets go), to close in on the other boxer
+//   log TEXT              a "kbm: script" line in the log
+//   sweep DEG0 DEG1 V MS  the mouse moves at V counts a second, its direction turning evenly from DEG0 to DEG1
+//   now                   start without waiting for a fight
+struct Command {
+    std::string op;
+    float a = 0, b = 0, c = 0, ms = 0;
+    std::string text;
 };
-MouseStickState g_ms;
+struct Script {
+    std::vector<Command> cmds;
+    size_t at = 0;
+    bool loaded = false, started = false, wait_fight = true, done = false;
+    Clock::time_point cmd_start;
+    float sent_x = 0, sent_y = 0;  // counts given out of the current move
+    uint32_t keys = 0;             // ScriptKey bits held
+    float walk_x = 0, walk_y = 0;  // "walk": the left stick, held until changed
+    bool stick = false;            // "stick": the right stick set outright
+    float stick_x = 0, stick_y = 0;
+};
+Script g_script;
+std::mutex g_script_lock;
+enum ScriptKey : uint32_t { kSkU = 1, kSkI = 2, kSkJ = 4, kSkK = 8, kSkM = 16, kSkComma = 32, kSkCtrl = 64, kSkShift = 128 };
 
-// TakeMouse gives the movement as a rate (full deflections a second at 2400 counts a second); times the time since its
-// last call, the counts moved (scaled by the sensitivity setting)
-void PositionStick(input::Pad& pad) {
-    float rx = 0, ry = 0;
-    const Clock::time_point now = Clock::now();
-    const float dt = std::clamp(std::chrono::duration<float>(now - g_ms.last_poll).count(), 0.001f, 0.1f);
-    g_ms.last_poll = now;
-    if (!input::TakeMouse(rx, ry)) {
-        g_ms = {};
+bool ScriptOn() {
+    static const char* path = std::getenv("FN2_MOUSE_FILE");
+    return path && *path;
+}
+
+void LoadScript() {
+    g_script.loaded = true;
+    std::FILE* f = std::fopen(std::getenv("FN2_MOUSE_FILE"), "r");
+    if (!f) {
+        LOGR("kbm: FN2_MOUSE_FILE could not be opened");
+        g_script.done = true;
         return;
     }
-    const float counts_x = rx * 2400.0f * dt, counts_y = ry * 2400.0f * dt;  // sensitivity and invert applied
-    if (counts_x != 0 || counts_y != 0) {
-        g_ms.x += counts_x / kCountsFull;
-        g_ms.y += counts_y / kCountsFull;
-        const float m = std::hypot(g_ms.x, g_ms.y);
-        if (m > 1) g_ms.x /= m, g_ms.y /= m;  // past the rim: slide round it
-        g_ms.last_move = now;
-    } else if (std::chrono::duration<float, std::milli>(now - g_ms.last_move).count() > kRestMs) {
-        const float f = std::exp(-dt * 1000.0f / (kReturnMs / 3));
-        g_ms.x *= f, g_ms.y *= f;
-        if (std::hypot(g_ms.x, g_ms.y) < 0.02f) g_ms.x = g_ms.y = 0;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char op[32] = {};
+        if (std::sscanf(line, "%31s", op) != 1 || op[0] == '#') continue;
+        Command c;
+        c.op = op;
+        const char* rest = line + std::strlen(op);
+        while (*rest == ' ' || *rest == '\t') rest++;
+        if (c.op == "rest") std::sscanf(rest, "%f", &c.ms);
+        else if (c.op == "move") std::sscanf(rest, "%f %f %f", &c.a, &c.b, &c.ms);
+        else if (c.op == "walk") std::sscanf(rest, "%f %f", &c.a, &c.b);
+        else if (c.op == "stick") std::sscanf(rest, "%f %f %f", &c.a, &c.b, &c.ms);
+        else if (c.op == "arc" || c.op == "sweep") std::sscanf(rest, "%f %f %f %f", &c.a, &c.b, &c.c, &c.ms);
+        else if (c.op == "key") {
+            char names[64] = {};
+            std::sscanf(rest, "%63s %f", names, &c.ms);
+            c.text = names;
+        } else if (c.op == "mode" || c.op == "config") std::sscanf(rest, "%f", &c.a);
+        else if (c.op == "log") {
+            c.text = rest;
+            while (!c.text.empty() && (c.text.back() == '\n' || c.text.back() == '\r')) c.text.pop_back();
+        } else if (c.op == "now") {
+            g_script.wait_fight = false;
+            continue;
+        } else {
+            LOGR("kbm: script: unknown command %s", op);
+            continue;
+        }
+        g_script.cmds.push_back(c);
     }
-    float x = g_ms.x, y = g_ms.y;
-    if (std::hypot(x, y) < kInner) x = y = 0;
+    std::fclose(f);
+    LOGR("kbm: script of %d commands", int(g_script.cmds.size()));
+}
+
+uint32_t KeyBits(const std::string& names) {
+    uint32_t k = 0;
+    size_t i = 0;
+    while (i <= names.size()) {
+        size_t j = names.find('+', i);
+        if (j == std::string::npos) j = names.size();
+        const std::string n = names.substr(i, j - i);
+        if (n == "U") k |= kSkU;
+        else if (n == "I") k |= kSkI;
+        else if (n == "J") k |= kSkJ;
+        else if (n == "K") k |= kSkK;
+        else if (n == "M") k |= kSkM;
+        else if (n == "COMMA") k |= kSkComma;
+        else if (n == "CTRL") k |= kSkCtrl;
+        else if (n == "SHIFT") k |= kSkShift;
+        i = j + 1;
+    }
+    return k;
+}
+
+// one poll of the script: the counts the mouse moved since the last poll (dx, dy, y up), the keys it holds
+void RunScript(float& dx, float& dy) {
+    std::lock_guard<std::mutex> hold(g_script_lock);
+    Script& s = g_script;
+    dx = dy = 0;
+    if (!s.loaded) LoadScript();
+    if (s.done) return;
+    const Clock::time_point now = Clock::now();
+    if (!s.started) {
+        if (s.wait_fight) {  // the fight's input step has run for a second (50 steps)
+            static uint32_t first = 0;
+            const uint32_t steps = FightInputSteps();
+            if (!steps) return;
+            if (!first) first = steps;
+            if (steps - first < 50) return;
+        }
+        s.started = true;
+        s.cmd_start = now;
+        s.sent_x = s.sent_y = 0;
+        LOGR("kbm: script starts");
+    }
+    while (s.at < s.cmds.size()) {
+        const Command& c = s.cmds[s.at];
+        const float t = Ms(now - s.cmd_start);
+        const float f = c.ms > 0 ? std::min(t / c.ms, 1.0f) : 1.0f;
+        bool finished = t >= c.ms;
+        s.keys = 0;
+        s.stick = false;
+        if (c.op == "walk") {
+            s.walk_x = c.a, s.walk_y = c.b;
+            finished = true;
+        } else if (c.op == "stick") {
+            s.stick = !finished, s.stick_x = c.a, s.stick_y = c.b;
+        } else if (c.op == "move") {
+            dx += c.a * f - s.sent_x, dy += c.b * f - s.sent_y;
+            s.sent_x = c.a * f, s.sent_y = c.b * f;
+        } else if (c.op == "arc") {
+            constexpr float kRad = 3.14159265f / 180.0f;
+            const float a0 = c.a * kRad, a = (c.a + (c.b - c.a) * f) * kRad;
+            const float x = c.c * (std::cos(a) - std::cos(a0)), y = c.c * (std::sin(a) - std::sin(a0));
+            dx += x - s.sent_x, dy += y - s.sent_y;
+            s.sent_x = x, s.sent_y = y;
+        } else if (c.op == "sweep") {
+            // the distance so far along a path whose direction turns from a to b at speed c
+            constexpr float kRad = 3.14159265f / 180.0f;
+            const float total = c.c * c.ms / 1000.0f, turn = (c.b - c.a) * kRad;
+            float x, y;
+            if (std::fabs(turn) < 1e-4f) {
+                x = total * f * std::cos(c.a * kRad), y = total * f * std::sin(c.a * kRad);
+            } else {
+                const float r = total / turn, a0 = c.a * kRad, a = a0 + turn * f;
+                x = r * (std::sin(a) - std::sin(a0)), y = -r * (std::cos(a) - std::cos(a0));
+            }
+            dx += x - s.sent_x, dy += y - s.sent_y;
+            s.sent_x = x, s.sent_y = y;
+        } else if (c.op == "key") {
+            if (!finished) s.keys = KeyBits(c.text);
+        } else if (c.op == "mode") {
+            mouse_punch = uint32_t(c.a) ? 1 : 0;
+            LOGR("kbm: script: mouse punching %s", mouse_punch ? "stick position" : "stick speed");
+            finished = true;
+        } else if (c.op == "config") {
+            SetControllerConfig(0, int(c.a) - 1);
+            LOGR("kbm: script: controller 1 on CONFIG %d (reads %d)", int(c.a), ControllerConfig(0) + 1);
+            finished = true;
+        } else if (c.op == "log") {
+            LOGR("kbm: script: %s", c.text.c_str());
+            finished = true;
+        }
+        if (!finished) return;
+        s.at++;
+        s.cmd_start = now;
+        s.sent_x = s.sent_y = 0;
+    }
+    if (!s.done) {
+        s.done = true;
+        s.keys = 0;
+        s.stick = false;
+        s.walk_x = s.walk_y = 0;
+        LOGR("kbm: script done");
+    }
+}
+
+// the mouse since the last poll in counts (y up; sensitivity and invert applied) and the poll's interval (s)
+bool MouseCounts(float& cx, float& cy, float& dt) {
+    static Clock::time_point last = Clock::now();
+    const Clock::time_point now = Clock::now();
+    dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.001f, 0.1f);
+    last = now;
+    if (ScriptOn()) {
+        RunScript(cx, cy);
+        const float k = app::Get().mouse_sensitivity / 100.0f;
+        cx *= k, cy *= k;
+        return true;
+    }
+    float rx = 0, ry = 0;
+    if (!input::TakeMouse(rx, ry)) return false;
+    cx = rx * kFullRate * dt, cy = ry * kFullRate * dt;  // TakeMouse's rate times its own interval (about this one)
+    return true;
+}
+
+void AddStick(input::Pad& pad, float x, float y) {
     auto add = [](int16_t& a, float v) { a = int16_t(std::clamp(a + v * 32767.0f, -32767.0f, 32767.0f)); };
     add(pad.rx, x);
     add(pad.ry, y);
 }
 
-// the old way: the movement's speed (the SDK's MouseStick, which mouse_direct turns off)
-void SpeedStick(input::Pad& pad) {
-    float rx = 0, ry = 0;
-    if (!input::TakeMouse(rx, ry)) return;
-    static float sx = 0, sy = 0;
-    auto deflect = [](float v) {
-        if (v == 0) return 0.0f;
-        return std::copysign(0.2f + 0.8f * std::min(std::fabs(v), 1.0f), v);
-    };
-    sx += (deflect(rx) - sx) * 0.9f;
-    sy += (deflect(ry) - sy) * 0.9f;
-    if (std::fabs(sx) < 0.01f) sx = 0;
-    if (std::fabs(sy) < 0.01f) sy = 0;
-    pad.rx = int16_t(std::clamp(pad.rx + sx * 32767.0f, -32767.0f, 32767.0f));
-    pad.ry = int16_t(std::clamp(pad.ry + sy * 32767.0f, -32767.0f, 32767.0f));
+// --- the mouse as the stick's position ----------------------------------------------------------------------------
+constexpr float kCountsFull = 360.0f;  // mouse counts from the middle to the rim at 100% sensitivity
+constexpr float kRestMs = 70.0f;       // the mouse still this long: the stick springs back
+constexpr float kReturnMs = 30.0f;     // ...over about this long
+constexpr float kInner = 0.12f;        // a point this near the middle reads as the middle
+
+struct PositionState {
+    float x = 0, y = 0;  // -1 to 1, y up
+    Clock::time_point last_move = Clock::now();
+};
+PositionState g_pos;
+
+void PositionStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
+    const Clock::time_point now = Clock::now();
+    if (!have) {
+        g_pos = {};
+        return;
+    }
+    if (cx != 0 || cy != 0) {
+        g_pos.x += cx / kCountsFull;
+        g_pos.y += cy / kCountsFull;
+        const float m = std::hypot(g_pos.x, g_pos.y);
+        if (m > 1) g_pos.x /= m, g_pos.y /= m;  // past the rim: slide round it
+        g_pos.last_move = now;
+    } else if (Ms(now - g_pos.last_move) > kRestMs) {
+        const float f = std::exp(-dt * 1000.0f / (kReturnMs / 3));
+        g_pos.x *= f, g_pos.y *= f;
+        if (std::hypot(g_pos.x, g_pos.y) < 0.02f) g_pos.x = g_pos.y = 0;
+    }
+    float x = g_pos.x, y = g_pos.y;
+    if (std::hypot(x, y) < kInner) x = y = 0;
+    AddStick(pad, x, y);
+}
+
+// --- the mouse's speed as the stick's push ---------------------------------------------------------------------------
+// The push follows the speed (0.2 + 0.8 * rate, the SDK's MouseStick: a slow move still clears the game's stick dead
+// zone) and points along the motion (its direction smoothed over about a frame). While a stroke goes on the push never
+// drops faster than kHoldFade a second, so the slow middle of a roll keeps the stick out at the rim; the stroke ends,
+// and the stick goes back to the middle, once the mouse has been still for kStopMs. A stroke that has gone kStrokeCounts
+// pushes at least kStrokePush however slowly it goes (the game takes a push past about 0.7 as a punch's motion), so a
+// slow, deliberate stroke is a punch too, where the old way only a quick one was.
+constexpr float kDeadZone = 0.2f, kSmoothMs = 16.0f, kHoldFade = 1.5f, kStopMs = 45.0f;
+constexpr float kStrokeCounts = 90.0f, kStrokePush = 0.85f;
+struct SpeedState {
+    float dx = 0, dy = 0;  // the motion's direction, smoothed
+    float push = 0;        // 0 to 1
+    float travel = 0;      // counts the stroke has gone
+    Clock::time_point last_move = Clock::now();
+};
+SpeedState g_speed;
+
+void SpeedStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
+    const Clock::time_point now = Clock::now();
+    if (!have) {
+        g_speed = {};
+        return;
+    }
+    if (cx != 0 || cy != 0) {
+        const float rate = std::hypot(cx, cy) / (kFullRate * dt);
+        const float f = std::min(1.0f, dt * 1000.0f / kSmoothMs);
+        const float m = std::hypot(cx, cy);
+        g_speed.dx += (cx / m - g_speed.dx) * f;
+        g_speed.dy += (cy / m - g_speed.dy) * f;
+        g_speed.travel += m;
+        float want = kDeadZone + (1 - kDeadZone) * std::min(rate, 1.0f);
+        if (g_speed.travel >= kStrokeCounts) want = std::max(want, kStrokePush);
+        // the push rises at once with the speed and, while the mouse keeps moving, falls slowly
+        g_speed.push = std::max(want, g_speed.push - kHoldFade * dt);
+        g_speed.last_move = now;
+    } else if (Ms(now - g_speed.last_move) > kStopMs) {
+        g_speed.push = 0;
+        g_speed.travel = 0;
+        g_speed.dx = g_speed.dy = 0;
+    }
+    const float d = std::hypot(g_speed.dx, g_speed.dy);
+    if (g_speed.push <= 0 || d < 1e-3f) return;
+    AddStick(pad, g_speed.dx / d * g_speed.push, g_speed.dy / d * g_speed.push);
 }
 
 // --- punch keys -------------------------------------------------------------------------------------------------
-constexpr float kD = 0.7071f;  // a diagonal at full throw
+constexpr float kD = 0.7071f;     // a diagonal at full throw
 constexpr float kStepMs = 20.0f;  // one of the game's steps (50 a second)
+constexpr int kButtonSteps = 3;   // a button punch held at least this many steps (two buttons together for uppercuts)
 
 struct Point {
     float x, y;
     int steps;  // how many steps the stick holds it
 };
-// The stick paths, from the game's controls (Total Punch Control): a straight is the stick pushed up-left or up-right;
-// a hook is pushed left (right) and rolled up; an uppercut pushed down, rolled through left (right), then up. A
-// haymaker pulls back first: the hook's from the side down and back up, the uppercut's held low first. To be tuned by
-// play: each is the least the game takes as that punch, read off FN2_PAD_FILE runs and the screen reader's cues.
+// The stick paths of Total Punch Control, from the game's punch table (0x2D4B30; FINDINGS.md "Controls"): a straight
+// is the stick pushed up-left or up-right; a hook pushed to the side and rolled up; an uppercut pushed down to the side
+// and rolled up through the side. Checked with FN2_MOUSE_FILE and FN2_INPUT_TRACE (PROGRESS.md 2026-12-12).
 enum Punch { kLeftJab, kRightJab, kLeftHook, kRightHook, kLeftUpper, kRightUpper, kPunches };
-using Path = std::array<Point, 6>;  // steps 0 ends it
-const Path kPaths[kPunches] = {
+using Path = std::array<Point, 7>;  // steps 0 ends it
+constexpr Path kPaths[kPunches] = {
     {{{-kD, kD, 3}}},
     {{{kD, kD, 3}}},
     {{{-1, 0, 2}, {-0.92f, 0.38f, 1}, {-kD, kD, 1}, {-0.38f, 0.92f, 2}}},
@@ -122,86 +370,163 @@ const Path kPaths[kPunches] = {
     {{{0, -1, 2}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
     {{{0, -1, 2}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
 };
-const Path kHaymakers[kPunches] = {
-    {{{0, -1, 3}, {-kD, kD, 3}}},  // a straight's pull back: down, then the jab
-    {{{0, -1, 3}, {kD, kD, 3}}},
-    {{{-1, 0, 2}, {-kD, -kD, 2}, {-1, 0, 1}, {-kD, kD, 1}, {-0.38f, 0.92f, 2}}},
-    {{{1, 0, 2}, {kD, -kD, 2}, {1, 0, 1}, {kD, kD, 1}, {0.38f, 0.92f, 2}}},
-    {{{0, -1, 4}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
-    {{{0, -1, 4}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
+// Ctrl: a fully wound-up hook or uppercut, which the game's tips say is what makes a haymaker ("fully wind up your
+// hooks and uppercuts", xloc_gm 12514). A hook's roll starts from the far side and comes round under (the trace reads
+// it as the same hook); an uppercut is held low first. Straights have no haymaker: Ctrl leaves them as they are. That
+// the game scores these as haymakers is not confirmed yet (PROGRESS.md 2026-12-12): its "HAYMAKER!" never showed in the
+// test fights, which also never showed it for any other motion tried.
+constexpr Path kHaymakers[kPunches] = {
+    {{{-kD, kD, 3}}},
+    {{{kD, kD, 3}}},
+    {{{1, 0, 3}, {kD, -kD, 1}, {0, -1, 1}, {-kD, -kD, 1}, {-1, 0, 2}, {-kD, kD, 1}, {-0.38f, 0.92f, 2}}},
+    {{{-1, 0, 3}, {-kD, -kD, 1}, {0, -1, 1}, {kD, -kD, 1}, {1, 0, 2}, {kD, kD, 1}, {0.38f, 0.92f, 2}}},
+    {{{0, -1, 15}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
+    {{{0, -1, 15}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
 };
 constexpr uint16_t kKeys[kPunches] = {'U', 'I', 'J', 'K', 'M', 0xBC /* VK_OEM_COMMA */};
-constexpr uint16_t kHaymakerKey = 0x11;  // VK_CONTROL, either
+constexpr uint32_t kScriptKeys[kPunches] = {kSkU, kSkI, kSkJ, kSkK, kSkM, kSkComma};
+constexpr uint16_t kCtrl = 0x11;  // VK_CONTROL, either
+// the face buttons of a button configuration: X left straight, Y right straight, A left hook, B right hook, X+A the
+// left uppercut, Y+B the right (0x113E0 turns X Y A B into 0x02 0x04 0x08 0x10; 0x11C00 makes 0x20 of 0x02|0x08 and
+// 0x40 of 0x04|0x10)
+constexpr uint8_t kButtonsOf[kPunches] = {
+    1u << (input::kX - input::kA), 1u << (input::kY - input::kA), 1u << (input::kA - input::kA),
+    1u << (input::kB - input::kA), (1u << (input::kX - input::kA)) | (1u << (input::kA - input::kA)),
+    (1u << (input::kY - input::kA)) | (1u << (input::kB - input::kA))};
 
+struct Playing {
+    const Path* path = nullptr;  // a stick motion
+    uint8_t buttons = 0;         // or face buttons (analog bits, A = 1)
+    bool hold_rt = false;        // RT held through it (CONFIG 5 and 6's "PUNCH")
+    int key = -1;                // the punch key that started it
+};
 std::mutex g_lock;
-const Path* g_playing = nullptr;
+Playing g_playing, g_queued;
 Clock::time_point g_started;
-const Path* g_queued = nullptr;
 std::array<bool, kPunches> g_down{};
+bool g_resting = false;
+Clock::time_point g_rest_start;
 
 bool Down(uint16_t vk) { return vk && (GetAsyncKeyState(vk) & 0x8000); }
 
-// a key bound to some console control in the settings window is left to that binding
+// a key bound to some console control in the settings window is left to that binding; the right stick's old default
+// keys (I K J L, before the punch keys) do not count, as a settings file saved back then still names them
 bool BoundElsewhere(uint16_t vk) {
+    static const std::pair<int, uint16_t> kOldDefaults[] = {
+        {input::kRSUp, 'I'}, {input::kRSDown, 'K'}, {input::kRSLeft, 'J'}, {input::kRSRight, 'L'}};
     for (int c = 0; c < input::kControls; c++)
-        for (uint16_t k : input::ControlKeys(c))
-            if (k == vk) return true;
+        for (uint16_t k : input::ControlKeys(c)) {
+            if (k != vk) continue;
+            bool old = false;
+            for (const auto& [oc, ok] : kOldDefaults)
+                if (oc == c && ok == k) old = true;
+            if (!old) return true;
+        }
     return false;
+}
+
+Playing Start(int p, bool ctrl, int config) {
+    Playing pl;
+    pl.key = p;
+    if (config >= 2 && !ctrl) {
+        pl.buttons = kButtonsOf[p];
+    } else {
+        pl.path = ctrl ? &kHaymakers[p] : &kPaths[p];
+        pl.hold_rt = config >= 4;
+    }
+    return pl;
 }
 
 void PunchKeys(input::Pad& pad) {
     const app::Settings& s = app::Get();
     const void* hwnd = app::Window();
-    const bool keys_live = punch_keys && s.keyboard && hwnd && GetForegroundWindow() == hwnd && !app::OverlayOpen() &&
-                           !KeyboardTypingOpen();
+    const bool script = ScriptOn();
+    const bool keys_live = punch_keys && !KeyboardTypingOpen() &&
+                           (script || (s.keyboard && hwnd && GetForegroundWindow() == hwnd && !app::OverlayOpen()));
+    uint32_t sk = 0;
+    if (script) {
+        std::lock_guard<std::mutex> hold(g_script_lock);
+        sk = g_script.keys;
+    }
     std::lock_guard<std::mutex> hold(g_lock);
     const Clock::time_point now = Clock::now();
+    const int config = ControllerConfig(0);
     if (keys_live) {
-        const bool hay = Down(kHaymakerKey);
+        const bool ctrl = (sk & kSkCtrl) || Down(kCtrl);
         for (int p = 0; p < kPunches; p++) {
-            const bool d = Down(kKeys[p]) && !BoundElsewhere(kKeys[p]);
+            const bool d = (sk & kScriptKeys[p]) || (Down(kKeys[p]) && !BoundElsewhere(kKeys[p]));
             if (d && !g_down[p]) {
-                const Path* path = hay ? &kHaymakers[p] : &kPaths[p];
-                if (!g_playing) g_playing = path, g_started = now;
-                else g_queued = path;
+                const Playing pl = Start(p, ctrl, config);
+                if (!g_playing.path && !g_playing.buttons) g_playing = pl, g_started = now;
+                else g_queued = pl;
             }
             g_down[p] = d;
         }
+        if (sk & kSkShift) pad.analog[input::kLT - input::kA] = 255;  // the script's Shift (LT, as default_keys)
     } else {
         g_down = {};
-        g_queued = nullptr;
+        g_queued = {};
     }
-    while (g_playing) {
-        float at = std::chrono::duration<float, std::milli>(now - g_started).count() / kStepMs;
-        const Point* point = nullptr;
-        for (const Point& pt : *g_playing) {
-            if (!pt.steps) break;
-            if (at < pt.steps) {
-                point = &pt;
-                break;
+    while (g_playing.path || g_playing.buttons) {
+        const float at_all = Ms(now - g_started) / kStepMs;
+        if (!g_resting) {
+            if (g_playing.buttons) {
+                // held for kButtonSteps, and on while the key stays down
+                if (at_all < kButtonSteps || (g_playing.key >= 0 && g_down[size_t(g_playing.key)])) {
+                    for (int b = 0; b < 8; b++)
+                        if (g_playing.buttons & (1u << b)) pad.analog[b] = 255;
+                    return;
+                }
+            } else {
+                float at = at_all;
+                const Point* point = nullptr;
+                for (const Point& pt : *g_playing.path) {
+                    if (!pt.steps) break;
+                    if (at < pt.steps) {
+                        point = &pt;
+                        break;
+                    }
+                    at -= pt.steps;
+                }
+                if (point) {
+                    if (g_playing.hold_rt) pad.analog[input::kRT - input::kA] = 255;
+                    pad.rx = int16_t(std::lround(point->x * 32767.0f));
+                    pad.ry = int16_t(std::lround(point->y * 32767.0f));
+                    return;
+                }
             }
-            at -= pt.steps;
+            g_resting = true;  // done: one step at rest (the game sees the stick or buttons let go), then the next
+            g_rest_start = now;
         }
-        if (point) {
-            pad.rx = int16_t(std::lround(point->x * 32767.0f));
-            pad.ry = int16_t(std::lround(point->y * 32767.0f));
+        if (Ms(now - g_rest_start) < kStepMs) {
+            if (g_playing.path) pad.rx = pad.ry = 0;
             return;
         }
-        // the path is done: one step at rest (the game sees the stick let go), then the next
-        if (at < 1) {
-            pad.rx = pad.ry = 0;
-            return;
-        }
-        g_playing = g_queued, g_queued = nullptr, g_started = now;
+        g_resting = false;
+        g_playing = g_queued, g_queued = {}, g_started = now;
     }
 }
 }  // namespace
 
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
-    if (mouse_punch == 1) PositionStick(pad);
-    else SpeedStick(pad);
+    float cx = 0, cy = 0, dt = 0.016f;
+    const bool have = MouseCounts(cx, cy, dt);
+    if (ScriptOn()) pad.connected = true;
+    if (mouse_punch == 1) PositionStick(pad, have, cx, cy, dt);
+    else SpeedStick(pad, have, cx, cy, dt);
     PunchKeys(pad);
+    if (ScriptOn()) {
+        std::lock_guard<std::mutex> hold(g_script_lock);
+        if (g_script.walk_x || g_script.walk_y) {
+            pad.lx = int16_t(std::lround(std::clamp(g_script.walk_x, -1.0f, 1.0f) * 32767.0f));
+            pad.ly = int16_t(std::lround(std::clamp(g_script.walk_y, -1.0f, 1.0f) * 32767.0f));
+        }
+        if (g_script.stick) {
+            pad.rx = int16_t(std::lround(std::clamp(g_script.stick_x, -1.0f, 1.0f) * 32767.0f));
+            pad.ry = int16_t(std::lround(std::clamp(g_script.stick_y, -1.0f, 1.0f) * 32767.0f));
+        }
+    }
 }
 
 }  // namespace fn2
