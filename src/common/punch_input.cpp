@@ -526,8 +526,39 @@ void PunchKeys(input::Pad& pad) {
 }
 }  // namespace
 
+// Key trace (on in test builds until leaning on keys is understood; FN2_KEY_TRACE=0 off): each change of the keys
+// that move and lean (W A S D, both Shifts as the system reports them) and of what controller 1 makes of them (LT, the
+// left stick), with the time, so a key that flickers while held shows which side flickers.
+void KeyTrace(const input::Pad& pad) {
+    static const bool on = [] {
+        const char* e = std::getenv("FN2_KEY_TRACE");
+        return !(e && *e == '0');
+    }();
+    if (!on) return;
+    static std::mutex lock;
+    static uint32_t last_keys = 0xFFFFFFFF, last_lt = 0xFFFF;
+    static int last_lx = 1 << 20, last_ly = 1 << 20;
+    static int lines = 0;
+    constexpr uint16_t kVks[] = {'W', 'A', 'S', 'D', 0x10, 0xA0, 0xA1};
+    constexpr const char* kNames[] = {"W", "A", "S", "D", "Shift", "LShift", "RShift"};
+    uint32_t keys = 0;
+    for (size_t i = 0; i < std::size(kVks); i++)
+        if (GetAsyncKeyState(kVks[i]) & 0x8000) keys |= 1u << i;
+    const uint32_t lt = pad.analog[input::kLT - input::kA];
+    std::lock_guard<std::mutex> hold(lock);
+    if (keys == last_keys && lt == last_lt && pad.lx == last_lx && pad.ly == last_ly) return;
+    last_keys = keys, last_lt = lt, last_lx = pad.lx, last_ly = pad.ly;
+    if (lines >= 4000) return;
+    lines++;
+    std::string down;
+    for (size_t i = 0; i < std::size(kVks); i++)
+        if (keys & (1u << i)) down += std::string(down.empty() ? "" : "+") + kNames[i];
+    LOGR("kbm: keys [%s] pad LT %u stick %d %d", down.c_str(), lt, int(pad.lx), int(pad.ly));
+}
+
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
+    KeyTrace(pad);
     float cx = 0, cy = 0, dt = 0.016f;
     const bool have = MouseCounts(cx, cy, dt);
     if (ScriptOn()) pad.connected = true;
