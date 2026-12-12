@@ -78,6 +78,10 @@ inline unsigned long GetCurrentThreadId() {
 #include <mutex>
 #include <string>
 
+#include <filesystem>
+#include <fstream>
+
+#include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -1116,10 +1120,28 @@ bool LanJoin() {
     lan.role = 2;
     lan.nonce = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1;
     lan.join_to = {};
-    if (const char* j = std::getenv("FN2_NET_JOIN")) {
-        lan.join_to.sin_family = AF_INET;
-        lan.join_to.sin_port = htons(lan.port);
-        if (inet_pton(AF_INET, j, &lan.join_to.sin_addr) != 1) lan.join_to = {};
+    // the host's address or name, for networks the search does not cross (Tailscale, another subnet): FN2_NET_JOIN,
+    // else the first word of lan-join.txt beside the game
+    std::string join;
+    if (const char* j = std::getenv("FN2_NET_JOIN")) join = j;
+    if (join.empty()) {
+        std::ifstream f(app::ExeDir() / "lan-join.txt");
+        f >> join;
+    }
+    if (!join.empty()) {
+        addrinfo hints{}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        if (!getaddrinfo(join.c_str(), nullptr, &hints, &res) && res) {
+            lan.join_to = *(sockaddr_in*)res->ai_addr;
+            lan.join_to.sin_port = htons(lan.port);
+            char ip[64] = {};
+            inet_ntop(AF_INET, &lan.join_to.sin_addr, ip, sizeof ip);
+            LOGR("net: LAN: also calling %s (%s)", join.c_str(), ip);
+        } else {
+            LOGR("net: LAN: the host address %s could not be found", join.c_str());
+        }
+        if (res) freeaddrinfo(res);
     }
     lan.last = {};
     LOGR("net: LAN: looking for a host on UDP port %u", lan.port);
