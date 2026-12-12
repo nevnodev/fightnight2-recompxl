@@ -21,6 +21,7 @@ namespace fn2 {
 
 extern bool hide_hud;  // hud.cpp
 void MenuMouse(input::Pad& pad);  // menu_mouse.cpp
+void KeyboardMousePad(input::Pad& pad);  // punch_input.cpp: the mouse as the stick, the punch keys
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
 void TypingPad(input::Pad& pad);      // src/game/typing.cpp
@@ -65,6 +66,7 @@ void EnterStart(input::Pad& pad) {
 void TestPad(int port, input::Pad& pad) {
     if (port == 0) {
         MenuMouse(pad);
+        KeyboardMousePad(pad);
         FilePad(pad);
         PcSettingsKey(pad);
         TypingPad(pad);

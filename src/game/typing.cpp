@@ -72,6 +72,9 @@ uint32_t Put(uint32_t at, const char* s) {
 }
 }  // namespace
 
+// punch_input.cpp: while typing, the punch keys are letters
+bool KeyboardTypingOpen() { return g_enabled && g_open; }
+
 // menus.cpp: the keyboard said it opened or closed (its renamed callGF names)
 void TypingEvent(const std::string& name) {
     if (name == "FN2_VKBOPEN") {

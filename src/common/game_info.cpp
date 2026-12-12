@@ -23,6 +23,9 @@ bool smooth_motion = true;                               // the setting
 bool skip_intro = false;                                 // the setting (src/game/movies.cpp)
 extern bool hide_hud;                                    // src/game/hud.cpp
 extern bool unlock_all;                                  // src/game/unlock.cpp
+extern uint32_t mouse_punch;                             // punch_input.cpp
+extern bool punch_keys;                                  // punch_input.cpp
+const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
 bool TypingMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // src/game/typing.cpp
 // the window's messages: characters for the on-screen keyboard while it is open, then F9 and F11
@@ -65,8 +68,10 @@ constexpr uint16_t kMouseRight = 0x02, kBackspace = 0x08, kTab = 0x09, kEnter = 
 // move; the right stick is Total Punch Control (straights, hooks and uppercuts by its gestures); LT leans and, with
 // the right stick, punches to the body; RT blocks; A and White throw the signature punch; B and Black the illegal blow;
 // X taunts; Y clinches; START pauses. On today's pad White and Black are LB and RB.
-// The keys: WASD moves, the mouse is the right stick (its flicks the punches; IJKL too), Shift leans, Space and the
-// right mouse button block; Enter and Backspace choose and go back in the menus, F and G are A and B in a fight.
+// The keys: WASD moves, the mouse is the right stick (its strokes the punches), Shift leans, Space and the right mouse
+// button block; Enter and Backspace choose and go back in the menus, F and G are A and B in a fight. The punches
+// have keys of their own (punch_input.cpp: U I jabs, J K hooks, M comma uppercuts, Ctrl for haymakers), so the
+// right stick's directions have none by default (IJKL before; the settings window can still bind them).
 std::array<uint16_t, 2> Keys(int c) {
     using namespace input;
     switch (c) {
@@ -74,10 +79,6 @@ std::array<uint16_t, 2> Keys(int c) {
         case kLSDown: return {'S', 0};
         case kLSLeft: return {'A', 0};
         case kLSRight: return {'D', 0};
-        case kRSUp: return {'I', 0};
-        case kRSDown: return {'K', 0};
-        case kRSLeft: return {'J', 0};
-        case kRSRight: return {'L', 0};
         case kUp: return {kArrowUp, 0};
         case kDown: return {kArrowDown, 0};
         case kLeft: return {kArrowLeft, 0};
@@ -142,6 +143,13 @@ const app::GameInfo app::kGame = {
          "In a fight, frames in between the game's own (it moves 50 times a second) up to the frame cap; the game's speed "
          "is unchanged. Needs a frame cap above 50 to show: 100 or more (on a 280 Hz screen, 140 or 280). Off, the fight "
          "is shown as the game draws it."},
+        {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
+         "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
+         "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
+         "Stick speed: how fast the mouse moves is how far the stick is pushed, as before.", fn2::kMousePunchChoices},
+        {"punch_keys", &fn2::punch_keys, nullptr, "Punch keys",
+         "Every punch on one key: U and I jabs, J and K hooks, M and comma uppercuts (left and right); with Ctrl the "
+         "haymaker, with Shift to the body. A key bound to something else in Controls keeps that binding."},
     },
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it
@@ -171,6 +179,7 @@ const app::GameInfo app::kGame = {
     .languages = {1, 3, 4},               // English, German, French: locale\*.loc and the movies' .nfx, .ger, .fre
     .pal_console = true,                  // a PAL-only disc (region 4): a PAL console with PAL 60 Hz on
     .mouse_look = true,                   // the mouse plays the right stick: Total Punch Control's punches
+    .mouse_direct = true,                 // ...through punch_input.cpp (stick position or speed, the mouse_punch setting)
     .default_keys = fn2::Keys,            // the keys above
     .texture_bound = fn2::ButtonPictures,  // buttons.cpp: today's pad and the keyboard's keys in the prompts
     .step_interpolation = fn2::SmoothNow,  // smooth_motion: frames in between in a fight
