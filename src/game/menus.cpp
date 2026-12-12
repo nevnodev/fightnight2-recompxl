@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -203,8 +204,8 @@ void PointText(uint32_t file, uint32_t item, const std::string& text) {
 // the title menu's .const items: the sixth row ("$8"), the popup's title, text and two buttons
 constexpr uint32_t kRowItem = 0x4d, kTitleItem = 0x8c, kTextItem = 0x8b, kButton0Item = 0x8a, kButton1Item = 0x88;
 uint32_t g_title_const = 0;  // the title menu's .const, as last unpacked (alive while the menu is up)
-// The movie reads a string item once and keeps it: the popup's items point (from the load) at buffers of ours, whose
-// text is written as each popup is about to show
+// The movie reads a string item once (at the load) and keeps it: the popup's items are IDs ($FN2POP0..3) that the text
+// callback turns into buffers of ours (PopupTextSet), whose text is written as each popup is about to show
 constexpr uint32_t kPopupItems[4] = {kTitleItem, kTextItem, kButton0Item, kButton1Item};
 uint32_t g_popup_text[4] = {};
 constexpr uint32_t kPopupTextSize = 256;
@@ -251,7 +252,7 @@ void Edit(uint32_t big, uint32_t size) {
                 if (!g_popup_text[i]) g_popup_text[i] = mem::AllocSystem(kPopupTextSize);
                 const uint32_t at = cst + 0x20 + kPopupItems[i] * 8;
                 PopupText(i, kernel::ReadCString(cst + kernel::R32(at + 4), kPopupTextSize - 1));
-                if (kernel::R32(at) == 1) kernel::W32(at + 4, g_popup_text[i] - cst);
+                PointText(cst, kPopupItems[i], "$FN2POP" + std::to_string(i));
             }
             g_title_const = cst;
             LOGR("fn2: the title menu has LAN PLAY, and Quit Game on B");
@@ -365,14 +366,22 @@ bool LanPopup() {
     std::string text;
     switch (what) {
     case Pop::Quit:
+#ifdef _WIN32
         title = "QUIT", text = "UNSAVED PROGRESS WILL BE LOST. QUIT TO WINDOWS?", b0 = "YES", b1 = "NO";
+#else
+        title = "QUIT", text = "UNSAVED PROGRESS WILL BE LOST. QUIT THE GAME?", b0 = "YES", b1 = "NO";
+#endif
         break;
     case Pop::Lan:
         text = "HOST A FIGHT ON YOUR NETWORK, OR JOIN ONE THAT IS WAITING?", b0 = "HOST", b1 = "JOIN";
         break;
     case Pop::WaitHost:
         text = "WAITING FOR A PLAYER TO JOIN.";
+#ifdef _WIN32
         if (!g_address.empty()) text += " THIS PC: " + g_address;
+#else
+        if (!g_address.empty()) text += " THIS MAC: " + g_address;
+#endif
         b0 = "CANCEL", b1 = "KEEP WAITING";
         break;
     default:
@@ -387,6 +396,21 @@ bool LanPopup() {
     g_buttons[0] = b0, g_buttons[1] = b1, g_highlight = 1;
     Speak((std::string(title) + ". " + text + " " + b1 + ", selected. Up for " + b0 + ".").c_str());
     return true;
+}
+
+// AptCb_Text (0xCCCE0, access_hooks.cpp) is about to set a text field (obj +0x54, its string ID): the popup's four
+// items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
+// Returns the field's own string, to put back after the call (0: not ours).
+uint32_t PopupTextSet(uint32_t obj, const char* id) {
+    if (std::strncmp(id, "$FN2POP", 7) || id[7] < '0' || id[7] > '3' || id[8]) return 0;
+    const int i = id[7] - '0';
+    if (!g_popup_text[i]) return 0;
+    const uint32_t own = kernel::R32(obj + 0x54);
+    kernel::W32(obj + 0x54, g_popup_text[i]);
+    return own;
+}
+void PopupTextDone(uint32_t obj, uint32_t own) {
+    if (own) kernel::W32(obj + 0x54, own);
 }
 
 // the session began (netplay.cpp closes the popup): no popup up any more

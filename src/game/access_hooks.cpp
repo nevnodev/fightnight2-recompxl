@@ -4,6 +4,11 @@
 
 #include "kernel/memory.h"
 
+namespace fn2 {  // menus.cpp: the LAN popup's texts
+uint32_t PopupTextSet(uint32_t obj, const char* id);
+void PopupTextDone(uint32_t obj, uint32_t own);
+}  // namespace fn2
+
 // guest addresses come from the generated code in compiler/work/FightNight2 (see the notes in README.md)
 #define FLAG_OFF54 1  // also show the string at [arg1+0x54] (the APT text callback's text)
 #define FLAG_SCAN 2   // list every string pointer in the first 0x100 bytes of arg1 and of the return value
@@ -376,8 +381,10 @@ static void Quiet(int i, X86Regs* ctx, uint8_t* base) {
     } else if (kTargets[i].flags & FLAG_TEXT) {
         char text_id[1024], shown[1024];
         FieldString(base, arg1, 0x54, text_id, sizeof(text_id));
+        const uint32_t own = fn2::PopupTextSet(arg1, text_id);
         g_orig[i](ctx, base);
         FieldString(base, arg1, 0x54, shown, sizeof(shown));
+        fn2::PopupTextDone(arg1, own);
         RepairText(base, arg1, text_id, shown, sizeof(shown));
         Trace("TXT", text_id, shown);
         MenuOnText(text_id, shown);
@@ -996,11 +1003,13 @@ static void Common(int i, X86Regs* ctx, uint8_t* base) {
         MenuOnCommand(cmd);
     }
 
+    const uint32_t own = (kTargets[i].flags & FLAG_TEXT) ? fn2::PopupTextSet(arg1, text_id) : 0;
     g_orig[i](ctx, base);
 
     if (kTargets[i].flags & FLAG_TEXT) {
         char shown[1024];
         FieldString(base, arg1, 0x54, shown, sizeof(shown));
+        fn2::PopupTextDone(arg1, own);
         RepairText(base, arg1, text_id, shown, sizeof(shown));
         Trace("TXT", text_id, shown);
         MenuOnText(text_id, shown);
@@ -1067,7 +1076,21 @@ HOOK(0019EDF0, 0x19EDF0)  // CallScript
 HOOK(000CA940, 0x0CA940)  // AptCb_CA940
 HOOK(000CA930, 0x0CA930)  // AptCb_CA930
 HOOK(000CB900, 0x0CB900)  // AptCb_CB900
-HOOK(000CCCE0, 0x0CCCE0)  // AptCb_Text
+// AptCb_Text: also with the reader off, the LAN popup's texts (menus.cpp, PopupTextSet)
+static void Orig_000CCCE0(X86Regs* c, uint8_t* b);
+static void Hooked_000CCCE0(X86Regs* c, uint8_t* b) { Run(0x0CCCE0, c, b, Orig_000CCCE0); }
+X86_EXTERN_FUNC(__imp__sub_000CCCE0);
+X86_FUNC(sub_000CCCE0) {
+    if (fn2::access::On()) return Hooked_000CCCE0(&ctx, base);
+    uint32_t obj = 0;
+    char id[16];
+    Rd32(base, ctx.esp + 4, &obj);
+    FieldString(base, obj, 0x54, id, sizeof id);
+    const uint32_t own = fn2::PopupTextSet(obj, id);
+    __imp__sub_000CCCE0(ctx, base);
+    fn2::PopupTextDone(obj, own);
+}
+static void Orig_000CCCE0(X86Regs* c, uint8_t* b) { __imp__sub_000CCCE0(*c, b); }
 HOOK(000CA980, 0x0CA980)  // AptCb_CA980
 HOOK(000CCB30, 0x0CCB30)  // AptCb_CCB30
 // AptCb_Command: also watched with the screen reader off, for the title's START (src/common/test_pad.cpp EnterStart)
