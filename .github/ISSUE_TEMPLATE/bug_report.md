@@ -17,7 +17,7 @@ What you did (the steps, so it can be repeated), what you expected, and what hap
 
 **Logs**
 Attach `fightnight2.log` from the `logs` folder: on Windows it is beside `FightNight2.exe` (the launcher's
-`FightNight2\play\logs`), on a Mac in the folder holding `FightNight2.app`. Add `launcher.log` (beside the launcher's
+`FightNight2\play\logs`), on a Mac in the folder holding `FightNight2.app`. Add `launcher.log` (in the launcher's
 `FightNight2` folder) if the launcher was involved, and `fn2-access.log` from the same `logs` folder for a screen
 reader problem.
 
