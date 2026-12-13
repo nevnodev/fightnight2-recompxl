@@ -114,3 +114,22 @@ game's own code and data, with its addresses).
   getSelectedItem ("_level0.m_mainMenu.menuItem0"), selectItemByName; stdPopup keeps m_nSelectedButton itself (its
   FM moved only by its UP/DOWN handler); CfeItemScroller (settings lists) keeps rows in m_localFM, getSelectedIndex,
   getItemCount, m_refScrollbar.
+
+## Menus for online play (2026-12-13, online-menus)
+- **[game]** The title screen's own menu is `m_mainMenu` (screensfe_mainmenu.apt, initGUI 0x311C7), a cafeLib stdMenu:
+  `show(arrTitles, title)` fills up to MAX_ITEMS = 9 pre-placed rows menuItem0-8 / txtItem0-8 (text through main.apt's
+  `ltxt(id)`, which returns any string it has no translation for, so plain text works), adds each row to the focus
+  manager `m_refFM` (initGUI sets it to `_root.gFM` after `gFM.clearAllItems()`), and a non-empty title makes it a
+  drop-down submenu (the title row moves up, `m_bExpandDown`). Rows: `menuItemN.setOnInput(func, INPUTCODE.CROSS)`
+  (stored as m_handledInputs["KEY_" + code], called with no arguments, then `_parent.menuItemSelected` plays
+  "confirm"), `enable()`, `disable()`; `gFM.selectItem(row, 1)` highlights one.
+- **[game]** The focus manager (main.apt ClassFocusManager 0x534D) keeps `m_selectedItemIdx` and has
+  getSelectedIndex(), getSelectedItem(), selectItemByIndex(), clearAllItems(), addItem(). A shared row callback can
+  ask `gFM.getSelectedIndex()` which row was chosen.
+- **[game]** Other screens build on the same parts: gamemodes (m_mainMenu / m_targetMenu submenus), settings
+  (stdCntrl rows with values), txtSpsht/imgSpsht/bufSpsht (spreadsheet lists, not yet read). Extracted movies:
+  E:\recompile\fn2-feapt (x\<archive>.big\<name>.apt + .const), disassembled with tools/apt/aptdis.py.
+- **Plan:** online menus as m_mainMenu submenus: a native callGF("FN2_MENU") gives the rows and title, injected
+  bytecode (menus.cpp's way: a dead function rewritten, unused constants renamed) shows them with one shared row
+  callback that sends callGF("FN2_PICK") the selected index. More than 9 rows: pages with a MORE row. Text entry
+  stays a popup (or the on-screen keyboard).
