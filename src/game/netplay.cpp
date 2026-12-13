@@ -1267,7 +1267,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         online.stage = Online::kDone;
         LOGR("net: online: the server is \"%s\" (protocol %u, %d players, accounts %d)", online.name.c_str(), Get16(p + 4),
              online.players, online.flags & 1);
-    } else if ((type == 0x11 || type == 0x13 || type == 0x16 || type == 0x19) && online.stage == Online::kAsk) {  // answers
+    } else if ((type == 0x11 || type == 0x13 || type == 0x16 || type == 0x19 || type == 0x1B) && online.stage == Online::kAsk) {  // answers
         online.answer.assign(p + 4, p + n);
         online.answered = true;
         online.stage = Online::kDone;

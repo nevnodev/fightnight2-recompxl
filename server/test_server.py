@@ -154,6 +154,40 @@ def main():
             raise AssertionError("answered a forged message")
         except socket.timeout:
             pass
+        # the owner, from the game: the player list, an unban, the server's name and welcome
+        subprocess.run([sys.executable, os.path.join(HERE, "fn2_server.py"), "--state", state, "account", "role",
+                        "nev@example.com", "owner"], check=True, capture_output=True, env=env)
+        st = g3.ask(0x1A, struct.pack("<H", 0), 0x13)  # a player may not
+        assert st[5] == acc.NOT_ALLOWED, st
+        g5 = Game()
+        g5.info()
+        st = g5.ask(0x15, s8("nev@example.com") + s8(code) + g5.device, 0x16)
+        assert st[5] == acc.OK and st[22] == 2, st
+        st = g5.ask(0x1A, struct.pack("<H", 0), 0x1B)
+        total, first, count = struct.unpack_from("<HHB", st, 6)
+        assert (total, first, count) == (2, 0, 2), st
+        at, players = 11, {}
+        for _ in range(count):
+            aid, role, flags = struct.unpack_from("<IBB", st, at)
+            n = st[at + 6]
+            players[st[at + 7:at + 7 + n].decode()] = (aid, role, flags)
+            at += 7 + n
+        assert players["Sam"][2] & 1 and players["NevEd"][1] == 2, players
+        st = g5.ask(0x1C, struct.pack("<IB", players["NevEd"][0], 1) + s8("x"), 0x13)  # not yourself
+        assert st[5] == acc.NOT_ALLOWED, st
+        st = g5.ask(0x1C, struct.pack("<IB", players["Sam"][0], 2) + s8(""), 0x13)  # unban
+        assert st[5] == acc.OK, st
+        st = g4.ask(0x15, s8("sam@example.com") + s8(sam_code) + g4.device, 0x16)
+        assert st[5] == acc.OK, st
+        st = g5.ask(0x1D, s8("Nev's Ring") + s8("Welcome to the ring!"), 0x13)
+        assert st[5] == acc.OK, st
+        assert Game().info()[2] == "Nev's Ring"
+        g6 = Game()
+        g6.device = g4.device
+        g6.info()
+        st = g6.ask(0x15, s8("sam@example.com") + s8(sam_code) + g6.device, 0x16)
+        n = st[23]
+        assert st[24 + n + 1:].decode() == "Welcome to the ring!", st
         print("ALL OK")
     finally:
         srv.terminate()

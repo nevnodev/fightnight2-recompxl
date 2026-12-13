@@ -351,5 +351,45 @@ class Accounts:
         self.db.execute("DELETE FROM devices WHERE account=?", (row[0],))
         self.db.execute("DELETE FROM accounts WHERE id=?", (row[0],))
 
+    # ---- the owner and admins, from the game
+    def meta(self, k, default=""):
+        row = self.db.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return row[0] if row else default
+
+    def set_meta(self, k, v):
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (k, v))
+
+    def page(self, first, count):
+        """(total, [(id, nick, role, banned, last_seen)]) in nickname order"""
+        total = self.db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+        rows = self.db.execute("SELECT id, nick, role, banned, last_seen FROM accounts ORDER BY nick_key LIMIT ? OFFSET ?",
+                               (count, first)).fetchall()
+        return total, rows
+
+    def act(self, actor_id, actor_role, target_id, action, reason=""):
+        """an admin's action on an account: 1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player"""
+        row = self.db.execute("SELECT email, nick, role FROM accounts WHERE id=?", (target_id,)).fetchone()
+        if not row:
+            return NO_ACCOUNT, 0
+        email, nick, role = row
+        if actor_role < ADMIN or target_id == actor_id or role >= actor_role and actor_role != OWNER or role == OWNER:
+            return NOT_ALLOWED, 0
+        if action in (4, 5) and actor_role != OWNER:
+            return NOT_ALLOWED, 0
+        if action == 1:
+            self.set(email, banned=reason or "banned in the game")
+        elif action == 2:
+            self.set(email, banned=None)
+        elif action == 3:
+            return self.new_code(email)
+        elif action == 4:
+            self.set(email, role=ADMIN)
+        elif action == 5:
+            self.set(email, role=PLAYER)
+        else:
+            return NOT_ALLOWED, 0
+        logging.info("admin action %d on %s by account %d", action, nick, actor_id)
+        return OK, 0
+
     def listing(self):
         return self.db.execute("SELECT email, nick, role, banned, created, last_seen FROM accounts ORDER BY created")

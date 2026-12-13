@@ -360,11 +360,12 @@ void Random(void* out, size_t n);
 }
 namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
-                 EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights };
+                 EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
+                 JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
-enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List };
+enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
-                 kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked };
+                 kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the sixth row did
@@ -384,6 +385,14 @@ std::vector<Fight> g_fights;     // the server's join list, a page of it
 size_t g_fight = 0;              // the one shown (g_fights.size(): the end of the page)
 int g_fights_total = 0, g_fights_first = 0;
 std::string g_joining;           // the host's nickname, while joining
+std::string g_welcome;           // the server's welcome message (said once after signing in)
+// the admin menu (owner and admins): a page of the server's players, the one shown, its actions
+struct Player { uint32_t id; int role, flags; std::string nick; };
+std::vector<Player> g_players;
+size_t g_player = 0;
+int g_players_total = 0, g_players_first = 0;
+int g_act = 0;                   // the action shown (PlayerActions)
+std::string g_new_name;          // the server's new name, while the owner types its welcome
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
 std::string g_message;          // Pop::Message's text
@@ -400,12 +409,15 @@ const char* kAddrChars = "0123456789.:";
 const char* kFnChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  // FN codes (no I, O, 0 or 1)
 const char* kEmailChars = "abcdefghijklmnopqrstuvwxyz0123456789@._-+";
 const char* kNickChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-";
+const char* kTextChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,!?'&-:()";
 const char* EntrySet() {
     switch (g_up) {
     case Pop::EnterCode: return kCodeLetters;
     case Pop::EnterFn: return kFnChars;
     case Pop::EnterEmail: return kEmailChars;
     case Pop::EnterNick: return kNickChars;
+    case Pop::EnterServerName:
+    case Pop::EnterWelcome: return kTextChars;
     default: return kAddrChars;
     }
 }
@@ -415,6 +427,8 @@ size_t EntryMax() {
     case Pop::EnterFn: return 8;
     case Pop::EnterEmail: return 80;
     case Pop::EnterNick: return 16;
+    case Pop::EnterServerName: return 40;
+    case Pop::EnterWelcome: return 150;
     default: return 21;
     }
 }
@@ -428,7 +442,17 @@ std::string SaidChar(char c) {
     case '-': return "dash";
     case '+': return "plus";
     case ' ': return "space";
-    default: return std::isupper((unsigned char)c) && g_up == Pop::EnterNick ? "capital " + std::string(1, c) : std::string(1, c);
+    case ',': return "comma";
+    case '!': return "exclamation";
+    case '?': return "question";
+    case '\'': return "apostrophe";
+    case '&': return "and";
+    case '(': return "open paren";
+    case ')': return "close paren";
+    default:
+        return std::isupper((unsigned char)c) && (g_up == Pop::EnterNick || g_up == Pop::EnterServerName || g_up == Pop::EnterWelcome)
+                   ? "capital " + std::string(1, c)
+                   : std::string(1, c);
     }
 }
 
@@ -520,6 +544,23 @@ Pop AskList(int first) {
     f.push_back(uint8_t(first));
     return StartAsk(Ask::List, 0x18, f);
 }
+Pop AskPlayers(int first) {
+    std::vector<uint8_t> f = {uint8_t(first), uint8_t(first >> 8)};
+    return StartAsk(Ask::Players, 0x1A, f);
+}
+// what the admin may do to the player shown: (action number, what the popup says); 0: back to the players
+std::vector<std::pair<int, std::string>> PlayerActions() {
+    std::vector<std::pair<int, std::string>> out;
+    if (g_player >= g_players.size()) return out;
+    const Player& p = g_players[g_player];
+    out.push_back({p.flags & 1 ? 2 : 1, p.flags & 1 ? "UNBAN " + p.nick + "?" : "BAN " + p.nick + " FROM THE SERVER?"});
+    out.push_back({3, "EMAIL " + p.nick + " A NEW FN CODE? THEIR OLD ONE STOPS WORKING."});
+    if (g_role == 2) out.push_back({p.role == 1 ? 5 : 4, p.role == 1 ? "MAKE " + p.nick + " A PLAYER AGAIN (NO LONGER AN ADMIN)?"
+                                                                     : "MAKE " + p.nick + " AN ADMIN?"});
+    out.push_back({0, "BACK TO THE LIST OF PLAYERS?"});
+    return out;
+}
+const char* RoleName(int role) { return role == 2 ? "OWNER" : role == 1 ? "ADMIN" : "PLAYER"; }
 Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
     const auto dev = DeviceId();
@@ -580,6 +621,48 @@ Pop Answered(const std::vector<uint8_t>& a) {
         if (st == kOk) return Say("A NEW FN CODE IS ON ITS WAY TO " + g_email + ". YOUR OLD ONE NO LONGER WORKS.", Pop::EnterFn);
         if (st == kEmailSoon) return Say("ONE CODE EMAIL EVERY 20 MINUTES. TRY AGAIN IN " + Wait(wait) + ".", Pop::EnterFn);
         return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::EnterFn);
+    case Ask::Players: {
+        if (st != kOk || a.size() < 6) return Say("ONLY THE OWNER AND ADMINS CAN SEE THE PLAYERS.", Pop::Online);
+        g_players.clear();
+        g_players_total = a[1] | a[2] << 8, g_players_first = a[3] | a[4] << 8;
+        size_t at = 6;
+        for (int k = 0; k < a[5] && at + 7 <= a.size(); k++) {
+            Player p;
+            p.id = a[at] | a[at + 1] << 8 | a[at + 2] << 16 | uint32_t(a[at + 3]) << 24;
+            p.role = a[at + 4], p.flags = a[at + 5];
+            p.nick = str_at(at + 6);
+            at += 7 + a[at + 6];
+            g_players.push_back(p);
+        }
+        g_player = 0;
+        return Pop::Players;
+    }
+    case Ask::Act: {
+        std::string done_text = "DONE.";
+        if (st == kOk && g_player < g_players.size()) {  // the list as it now is
+            const auto acts = PlayerActions();
+            const int done = acts.empty() ? 0 : acts[g_act % acts.size()].first;
+            Player& p = g_players[g_player];
+            done_text = done == 1   ? p.nick + " IS BANNED."
+                        : done == 2 ? p.nick + " IS NO LONGER BANNED."
+                        : done == 3 ? "A NEW FN CODE IS ON ITS WAY TO " + p.nick + "."
+                        : done == 4 ? p.nick + " IS NOW AN ADMIN."
+                                    : p.nick + " IS NOW A PLAYER.";
+            if (done == 1) p.flags |= 1;
+            if (done == 2) p.flags &= ~1;
+            if (done == 4) p.role = 1;
+            if (done == 5) p.role = 0;
+        }
+        g_act = 0;
+        if (st == kOk) return Say(done_text, Pop::Players);
+        if (st == kEmailSoon) return Say("ONE CODE EMAIL EVERY 20 MINUTES: TRY AGAIN IN " + Wait(wait) + ".", Pop::Players);
+        if (st == kMailFailed) return Say("THE SERVER COULD NOT SEND THE EMAIL.", Pop::Players);
+        return Say("YOU CAN'T DO THAT TO THIS PLAYER.", Pop::Players);
+    }
+    case Ask::SetServer:
+        if (st != kOk) return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S NAME AND WELCOME.", Pop::Admin);
+        if (!g_new_name.empty()) g_server_name = g_new_name, SaveServer();
+        return Say("SAVED. NEW PLAYERS SEE IT FROM NOW ON.", Pop::Admin);
     case Ask::List: {
         if (st != kOk || a.size() < 4) return Say("THE SERVER DID NOT SEND THE LIST OF FIGHTS.", Pop::Online);
         g_fights.clear();
@@ -604,6 +687,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             if (was == Ask::SignIn && a.size() >= 17) g_pass = ToHex(a.data() + 1, 16);
             g_role = a.size() >= 18 ? a[17] : 0;
             g_nick = str_at(18);
+            g_welcome = a.size() > 18 ? str_at(19 + a[18]) : std::string();
             SaveServer();
             Speak(((was == Ask::Resume ? "Welcome back, " : "Signed in. Welcome, ") + g_nick + ".").c_str());
             return Pop::Online;
@@ -644,7 +728,8 @@ std::string Spelled(const std::string& s) {
     return out;
 }
 bool IsEntry(Pop p) {
-    return p == Pop::EnterAddr || p == Pop::EnterCode || p == Pop::EnterFn || p == Pop::EnterEmail || p == Pop::EnterNick;
+    return p == Pop::EnterAddr || p == Pop::EnterCode || p == Pop::EnterFn || p == Pop::EnterEmail || p == Pop::EnterNick ||
+           p == Pop::EnterServerName || p == Pop::EnterWelcome;
 }
 bool Entering() { return IsEntry(g_up); }
 void Typed(char c) {
@@ -852,8 +937,72 @@ void LanButton(int button) {
             g_next = Pop::None;
             g_online = true;
             LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
+        } else if (g_role >= 1) {
+            g_next = Pop::JoinOrAdmin;
         } else {
             g_next = AskList(0);  // the fights waiting, by their hosts' nicknames
+        }
+        break;
+    case Pop::JoinOrAdmin:
+        g_next = button == 0 ? AskList(0) : Pop::Admin;
+        break;
+    case Pop::Admin:
+        if (button == 0) g_next = AskPlayers(0);
+        else if (g_role == 2) {
+            g_entry = g_server_name;
+            g_next = Pop::EnterServerName;
+        } else g_next = Pop::Online;
+        break;
+    case Pop::Players:
+        if (button == 0 && g_player < g_players.size()) {
+            g_act = 0;
+            g_next = Pop::PlayerAct;
+        } else if (button == 0) {  // more: the next page, or from the start
+            const int next = g_players_first + int(g_players.size());
+            g_next = AskPlayers(next < g_players_total ? next : 0);
+        } else if (g_player >= g_players.size()) {
+            g_next = Pop::Admin;
+        } else {
+            g_player++;
+            g_next = Pop::Players;
+        }
+        break;
+    case Pop::PlayerAct: {
+        const auto acts = PlayerActions();
+        if (acts.empty()) {
+            g_next = Pop::Players;
+        } else if (button == 0 && acts[g_act % acts.size()].first == 0) {
+            g_next = AskPlayers(g_players_first);  // back, the list as it now is
+        } else if (button == 0) {
+            std::vector<uint8_t> f;
+            const uint32_t id = g_players[g_player].id;
+            for (int k = 0; k < 4; k++) f.push_back(uint8_t(id >> (8 * k)));
+            f.push_back(uint8_t(acts[g_act % acts.size()].first));
+            PutStr(f, "");
+            g_next = StartAsk(Ask::Act, 0x1C, f);
+        } else {
+            g_act = (g_act + 1) % int(acts.size());
+            g_next = Pop::PlayerAct;
+        }
+        break;
+    }
+    case Pop::EnterServerName:
+        if (button == 0) {
+            g_new_name = g_entry;
+            g_entry.clear();
+            g_next = Pop::EnterWelcome;
+        } else {
+            g_next = Pop::Admin;
+        }
+        break;
+    case Pop::EnterWelcome:
+        if (button == 0) {
+            std::vector<uint8_t> f;
+            PutStr(f, g_new_name);
+            PutStr(f, g_entry.empty() ? std::string() : g_entry);
+            g_next = StartAsk(Ask::SetServer, 0x1D, f);
+        } else {
+            g_next = Pop::Admin;
         }
         break;
     case Pop::Fights:
@@ -973,6 +1122,47 @@ bool LanPopup() {
         text = "SEND A NEW FN CODE TO " + g_email + "? YOUR OLD CODE WILL STOP WORKING.";
         b0 = "SEND", b1 = "BACK";
         break;
+    case Pop::JoinOrAdmin:
+        title = "ONLINE", text = "JOIN A FIGHT, OR OPEN THE ADMIN MENU?", b0 = "JOIN", b1 = "ADMIN";
+        break;
+    case Pop::Admin:
+        title = "ADMIN";
+        text = g_role == 2 ? "MANAGE THE PLAYERS, OR SET THE SERVER'S NAME AND WELCOME MESSAGE?" : "MANAGE THE PLAYERS?";
+        b0 = "PLAYERS", b1 = g_role == 2 ? "SERVER" : "BACK";
+        break;
+    case Pop::Players:
+        title = "PLAYERS";
+        if (g_player < g_players.size()) {
+            const Player& p = g_players[g_player];
+            text = "PLAYER " + std::to_string(g_players_first + g_player + 1) + " OF " + std::to_string(g_players_total) + ": " +
+                   p.nick + ", " + RoleName(p.role) + (p.flags & 2 ? ", ONLINE NOW" : "") + (p.flags & 1 ? ", BANNED" : "") +
+                   ". CHOOSE WHAT TO DO, OR SEE THE NEXT?";
+            b0 = "CHOOSE", b1 = "NEXT";
+        } else {
+            text = g_players_first + int(g_players.size()) < g_players_total ? "SEE MORE PLAYERS, OR GO BACK?"
+                                                                             : "THAT'S EVERYONE. START AGAIN, OR GO BACK?";
+            b0 = g_players_first + int(g_players.size()) < g_players_total ? "MORE" : "START AGAIN", b1 = "BACK";
+        }
+        break;
+    case Pop::PlayerAct: {
+        title = "PLAYERS";
+        const auto acts = PlayerActions();
+        text = acts.empty() ? std::string("NOTHING TO DO.") : acts[g_act % acts.size()].second;
+        b0 = acts.empty() || acts[g_act % acts.size()].first == 0 ? "BACK" : "YES";
+        b1 = "NEXT CHOICE";
+        break;
+    }
+    case Pop::EnterServerName:
+        title = "SERVER NAME";
+        text = "THE SERVER'S NAME, AS PLAYERS SEE IT: " + g_entry + "_   EDIT IT, THEN OK. LEAVE IT EMPTY TO KEEP IT.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    case Pop::EnterWelcome:
+        title = "WELCOME MESSAGE";
+        text = "A WELCOME MESSAGE PLAYERS HEAR AFTER SIGNING IN: " + g_entry +
+               "_   EMPTY KEEPS THE ONE THERE; A SINGLE DASH REMOVES IT.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
     case Pop::Fights:
         title = "JOIN";
         if (g_fight < g_fights.size()) {
@@ -992,6 +1182,8 @@ bool LanPopup() {
     case Pop::Asking:
         title = "ONLINE";
         text = g_ask == Ask::List       ? std::string("GETTING THE FIGHTS WAITING...")
+               : g_ask == Ask::Players  ? std::string("GETTING THE PLAYERS...")
+               : g_ask == Ask::Act || g_ask == Ask::SetServer ? std::string("ASKING THE SERVER...")
                : g_ask == Ask::Register ? "REGISTERING " + g_nick + "..."
                : g_ask == Ask::NewCode  ? "ASKING FOR A NEW FN CODE..."
                : g_ask == Ask::Check    ? "CHECKING " + g_email + "..."
@@ -1002,8 +1194,11 @@ bool LanPopup() {
         title = "ONLINE";
         text = (g_nick.empty() ? std::string() : "SIGNED IN AS " + g_nick + (g_role == 2 ? " (OWNER)" : g_role == 1 ? " (ADMIN)" : "") + ". ") +
                Upper(g_server_name.empty() ? g_server_addr : g_server_name) + ". " + std::to_string(g_server_players) +
-               (g_server_players == 1 ? " PLAYER" : " PLAYERS") + " ON IT. HOST A FIGHT, OR JOIN ONE THAT IS WAITING?";
-        b0 = "HOST", b1 = "JOIN";
+               (g_server_players == 1 ? " PLAYER" : " PLAYERS") + " ON IT. " +
+               (g_welcome.empty() ? std::string() : "THE SERVER SAYS: " + g_welcome + " ") +
+               (g_role >= 1 ? "HOST A FIGHT, OR JOIN ONE OR OPEN THE ADMIN MENU?" : "HOST A FIGHT, OR JOIN ONE THAT IS WAITING?");
+        b0 = "HOST", b1 = g_role >= 1 ? "JOIN / ADMIN" : "JOIN";
+        g_welcome.clear();  // said once
         break;
     case Pop::EnterCode:
         title = "JOIN";

@@ -27,6 +27,12 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x17 RESUME       login pass (16), device (16)  -> 0x16 WELCOME  (login pass zeros)
   0x18 LIST         build u32, first u8           -> 0x19 FIGHTS   status u8, total u8, first u8, count u8, then
                                                      each fight: code (4), host's nickname, its rules (strings)
+  0x1A PLAYERS_ASK  first u16 (admins)          -> 0x1B PLAYERS  status u8, total u16, first u16, count u8, then each:
+                                                     account u32, role u8, flags u8 (1 banned, 2 online), nickname
+  0x1C ADMIN_ACT    account u32, action u8 (1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player;
+                    4 and 5 the owner's only), reason -> 0x13 RESULT
+  0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged) -> 0x13 RESULT
+  WELCOME ends with the server's welcome message (a string), when it has one.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
@@ -90,7 +96,9 @@ BAD_INVITES_BEFORE_BAN = 10
 BAN_SECONDS = 600
 DEFAULT_STATE = "/var/lib/fn2-server"
 INFO3, INFO3_R, SEALED_C, SEALED_S = 9, 10, 0x20, 0x21
-CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST, FIGHTS = range(0x10, 0x1A)
+CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST, FIGHTS, \
+    PLAYERS_ASK, PLAYERS, ADMIN_ACT, SET_SERVER = range(0x10, 0x1E)
+PLAYERS_PAGE = 8
 LIST_BYTES = 420         # a FIGHTS answer's fights fit in this much (the rest on the next page)
 E_SIGN_IN = 6
 INFO3_SIZE = 96
@@ -222,6 +230,12 @@ class Server(asyncio.DatagramProtocol):
         self.gkeys = {}               # client public key -> GameKey
         self.answers = {}             # (client public, request id) -> [sealed answer or None while working, time]
         self.worker = concurrent.futures.ThreadPoolExecutor(max_workers=1)  # the accounts file, mail
+        self.welcome = ""             # said after signing in (the owner sets it in the game)
+        if accounts:                  # the owner's name and welcome, set in the game, win over --name
+            stored = accounts.meta("name")
+            if stored:
+                self.name = stored.encode("utf-8")[:60]
+            self.welcome = accounts.meta("welcome")
         self.bad = {}        # ip -> [count of wrong invites, banned until]
         self.lobbies = {}    # code -> Lobby
         self.by_host = {}    # host address -> Lobby
@@ -409,7 +423,9 @@ class Server(asyncio.DatagramProtocol):
             if kind == JOIN:
                 return self.on_join(body, addr, gkey)
             return self.on_bye(body, addr)
-        if kind not in (CHECK_EMAIL, REGISTER, NEW_CODE, SIGN_IN, RESUME):
+        if kind in (PLAYERS_ASK, ADMIN_ACT, SET_SERVER) and (gkey.account is None or gkey.role < acc.ADMIN):
+            return self.send(gkey.seal(struct.pack("<BIBI", RESULT, rid, acc.NOT_ALLOWED, 0)), addr)
+        if kind not in (CHECK_EMAIL, REGISTER, NEW_CODE, SIGN_IN, RESUME, PLAYERS_ASK, ADMIN_ACT, SET_SERVER):
             return
         done = self.answers.get((cpub, rid))
         if done:
@@ -460,15 +476,51 @@ class Server(asyncio.DatagramProtocol):
                     self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
                 if status == acc.OK:
                     gkey.account, gkey.nick, gkey.role = await run(a.account_id, email), nick, role
-                answer = struct.pack("<BIB", WELCOME, rid, status) + (token or bytes(16)) + bytes([role]) + put_str(nick, 40)
-            else:  # RESUME
+                answer = struct.pack("<BIB", WELCOME, rid, status) + (token or bytes(16)) + bytes([role]) + put_str(nick, 40) \
+                    + put_str(self.welcome, 200)
+            elif kind == RESUME:
                 token, device = body[:16], body[16:32]
                 if len(token) < 16 or len(device) < 16:
                     return
                 status, nick, role, aid = await run(a.resume, token, device, ip)
                 if status == acc.OK:
                     gkey.account, gkey.nick, gkey.role = aid, nick, role
-                answer = struct.pack("<BIB", WELCOME, rid, status) + bytes(16) + bytes([role]) + put_str(nick, 40)
+                answer = struct.pack("<BIB", WELCOME, rid, status) + bytes(16) + bytes([role]) + put_str(nick, 40) \
+                    + put_str(self.welcome, 200)
+            elif kind == PLAYERS_ASK:
+                (first,) = struct.unpack_from("<H", body)
+                total, rows = await run(a.page, first, PLAYERS_PAGE)
+                online = {g.account for g in self.gkeys.values() if g.account and time.monotonic() - g.seen < 300}
+                out = b""
+                for aid, nick, role, banned, _seen in rows:
+                    out += struct.pack("<IBB", aid, role, (1 if banned else 0) | (2 if aid in online else 0)) + put_str(nick, 40)
+                answer = struct.pack("<BIBHHB", PLAYERS, rid, 0, total, first, len(rows)) + out
+            elif kind == ADMIN_ACT:
+                target, action = struct.unpack_from("<IB", body)
+                reason, _ = get_str(body, 5) if len(body) > 5 else ("", 0)
+                status, wait = await run(a.act, gkey.account, gkey.role, target, action, reason)
+                if status == acc.OK and action == 1:  # banned: off the server now
+                    for g in self.gkeys.values():
+                        if g.account == target:
+                            g.account = None
+                    for lobby in [l for l in self.lobbies.values() if l.gkey and l.gkey.account is None]:
+                        self.drop_lobby(lobby)
+                answer = struct.pack("<BIBI", RESULT, rid, status, wait)
+            elif kind == SET_SERVER:
+                name, at = get_str(body, 0)
+                welcome, _ = get_str(body, at)
+                if gkey.role != acc.OWNER:
+                    status = acc.NOT_ALLOWED
+                else:
+                    status = acc.OK
+                    if name.strip():
+                        self.name = name.strip().encode("utf-8")[:60]
+                        await run(a.set_meta, "name", name.strip()[:60])
+                    if welcome.strip():
+                        self.welcome = "" if welcome.strip() == "-" else welcome.strip()[:200]
+                        await run(a.set_meta, "welcome", self.welcome)
+                    logging.info("the owner set the server's name %r and welcome %r", self.name.decode("utf-8"), self.welcome)
+                answer = struct.pack("<BIBI", RESULT, rid, status, 0)
         except (struct.error, IndexError):
             self.answers.pop((cpub, rid), None)
             return
