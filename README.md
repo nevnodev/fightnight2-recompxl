@@ -380,8 +380,9 @@ with vertical sync off or a fast screen. With a cap of 60 there is little room f
 <details>
 <summary><b>Something is wrong. What should I send?</b></summary>
 <br>
-The first lines of the log in <code>logs\</code> beside the game list your settings and GPU. Please include that file
-when you report a problem.
+Open an issue on the <a href="https://github.com/nevnodev/fightnight2-recompxl/issues">Issues page</a>. Say which
+Windows or macOS version, processor and graphics card you have, and attach the log from <code>logs\</code> beside the
+game (its first lines list your settings and GPU), plus <code>launcher.log</code> if the launcher was involved.
 </details>
 
 ## Known issues
