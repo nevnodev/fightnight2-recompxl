@@ -8,11 +8,16 @@ The game is not tied to any server. Players type a server's address in the game 
 ONLINE / LAN / QUIT row); the game asks the server its name and keeps it in `servers.txt` beside the game, so a
 player can keep several servers and pick one each time.
 
-It is one Python file with no dependencies, so anyone can run one.
+Players have accounts: an email address, a nickname, and an FN code the server emails them (no passwords). Everything
+between the game and the server is encrypted.
+
+It is two Python files and one common library (`cryptography`), so anyone can run one.
 
 ## What it needs
 
-- Any Linux box with Python 3.8 or newer and systemd (the smallest VPS plan is plenty: 1 vCPU, 512 MB to 1 GB).
+- Any Linux box with Python 3.8 or newer, its `cryptography` package and systemd (the smallest VPS plan is plenty:
+  1 vCPU, 512 MB to 1 GB). The installer adds the package on Ubuntu and Debian.
+- An email account or service to send FN codes from (see Email).
 - One UDP port open to the internet, 41960 unless you pick another.
 - About 10 KB/s each way for a relayed fight (most fights connect directly and cost the server nothing).
 
@@ -25,12 +30,73 @@ sudo sh install.sh "My Server Name"          # or: sudo sh install.sh "My Server
 ```
 
 That makes a `fn2` system user, copies the server to `/opt/fn2-server`, writes `/etc/fn2-server.env` (name and port),
-and starts the `fn2-server` systemd service, which restarts on its own and at boot. Running it again updates it.
+and starts the `fn2-server` systemd service, which restarts on its own and at boot. Running it again updates it and
+keeps your settings. The server's key, accounts and invite codes live in `/var/lib/fn2-server`; back that folder up.
 
 Check on it with `systemctl status fn2-server` and `journalctl -u fn2-server -f`.
 
-## Invite codes
+## Accounts
 
+A player picks the server in the game and types their email address.
+
+- A new address: the game asks for a nickname, and the server emails an FN code (eight letters and digits, such as
+  EKWG-J2JS). The player types it in, and they're signed in.
+- A known address: "welcome back", then the FN code.
+- After that the game remembers them. It asks for the FN code again on another device, or when they play from an
+  address far from the last one (another /16 network; set `FN2_SERVER_IP_BITS` to change that).
+- A lost code: the player leaves the FN code empty, and the server emails a new one (the old one stops working).
+
+Limits: one new account per internet address every 5 hours, one code email per address every 20 minutes, and an
+account is locked for 15 minutes after 8 wrong FN codes. Nicknames are 3 to 16 letters, digits, spaces, dots, dashes
+and underscores, unique, and checked against `blocked_names.txt` (the worst slurs; add your own lines).
+
+The server keeps only scrambled (keyed hash) copies of FN codes and login passes, so even you can't read them: a lost
+code is replaced, never resent.
+
+Manage accounts as root with `fn2-account`:
+
+```sh
+fn2-account list                                   # everyone: nickname, role, email, joined, last seen
+fn2-account new you@example.com "NevEd" --role owner   # an account made by hand: prints its FN code
+fn2-account role sam@example.com admin             # owner, admin or player
+fn2-account ban sam@example.com --reason "cheating"
+fn2-account unban sam@example.com
+fn2-account code sam@example.com                   # a new FN code, printed for you to pass on
+fn2-account remove sam@example.com
+```
+
+Set your own account's role to `owner` (that only works from here, never from the game).
+
+## Email
+
+The server sends FN codes through an email account or service over SMTP. Most VPS providers block direct mail
+(port 25) on new servers, so it can't send mail by itself. Put the settings in `/etc/fn2-server-mail.env` (only root
+can read it), then `systemctl restart fn2-server`. Until then, codes are only written to the log
+(`journalctl -u fn2-server`), which is fine for testing.
+
+**A Gmail account** (quickest; about 500 emails a day). Use a new Gmail account just for the server. Turn on 2-Step
+Verification for it, then make an app password at https://myaccount.google.com/apppasswords. Then:
+
+```sh
+FN2_MAIL=smtp
+FN2_MAIL_HOST=smtp.gmail.com
+FN2_MAIL_PORT=587
+FN2_MAIL_USER=yourserver@gmail.com
+FN2_MAIL_PASSWORD=the 16-letter app password
+FN2_MAIL_FROM=My Server <yourserver@gmail.com>
+FN2_SERVER_SUPPORT=yourserver@gmail.com
+```
+
+**Your own domain and an email service** (better for a public server: fewer emails in spam). Services such as Brevo
+or Resend have free plans. Add your domain in the service and the DNS records it gives you, make an SMTP key, and use
+its SMTP host, port, user and key in the same lines, with `FN2_MAIL_FROM` an address on your domain.
+
+`FN2_SERVER_SUPPORT` is shown in every FN code email as the address to write to when a player has lost access to
+their email.
+
+## Invite codes (the first online build)
+
+Games from the first online build (protocol 2) use invite codes instead of accounts; the server still takes them.
 By default the server only talks to players with a valid invite code, so strangers can't use its lobbies or its relay.
 Give each player their own code; a player types it once when adding the server in the game, and the game keeps it
 with the server in `servers.txt`.
@@ -46,11 +112,11 @@ The running server picks up changes within 5 seconds; no restart needed. The cod
 sent, so the server can't be used to flood someone else), and an address that sends 10 wrong codes is ignored for 10
 minutes.
 
-For a public server anyone can use, add `FN2_SERVER_OPEN=1` to `/etc/fn2-server.env` and restart it
+To let those older games in without codes, add `FN2_SERVER_OPEN=1` to `/etc/fn2-server.env` and restart it
 (`systemctl restart fn2-server`).
 
-Invite codes keep strangers out of the server's game features; they don't stop a flood of traffic aimed at the
-server's address (a DDoS). For that, use your provider's DDoS protection or firewall.
+Accounts and invite codes keep strangers out of the server's game features; they don't stop a flood of traffic aimed
+at the server's address (a DDoS). For that, use your provider's DDoS protection or firewall.
 
 ## Firewall
 
@@ -75,3 +141,8 @@ python3 fn2_server.py --name "My Server Name" --port 41960
 Built in, in `fn2_server.py`: 4 waiting lobbies per IP address, 500 fights at once, 40 server messages a second per
 address, 64 KB/s per relayed player. A waiting lobby goes after 15 s without word from its host; a fight after 60 s
 of silence.
+
+## Testing
+
+`python3 test_server.py` starts a server on 127.0.0.1 with an empty state folder and goes through registering,
+signing in, the remembered device, another device, hosting and joining, and a ban. It prints ALL OK.
