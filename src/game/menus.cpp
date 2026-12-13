@@ -595,6 +595,7 @@ Pop AskSignIn(const std::string& code) {
 Pop AskList(int first) {
     std::vector<uint8_t> f;
     const uint32_t build = net::OnlineBuild();
+    LOGR("fn2: online: the join list from %d (build %u)", first, build);
     for (int k = 0; k < 4; k++) f.push_back(uint8_t(build >> (8 * k)));
     f.push_back(uint8_t(first));
     return StartAsk(Ask::List, 0x18, f);
