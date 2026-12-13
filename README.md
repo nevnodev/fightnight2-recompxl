@@ -67,7 +67,8 @@ reader; see [What this fork adds](#what-this-fork-adds).
 - **A built-in screen reader** for blind and low-vision players: see
   [Accessibility](#accessibility-the-built-in-screen-reader).
 - **Smaller fixes:** saves take well under half the time they did and a one-second freeze at each save is gone; the
-  boot is about twice as fast; EA Extras' tutorial movies play instead of closing at once; Quit Game is back on the
+  boot is about twice as fast; EA Extras' tutorial movies play instead of closing at once; a
+  name the on-screen keyboard refuses (too short) shows its message and Enter closes it, instead of leaving you stuck; Quit Game is back on the
   title menu (the sixth row is ONLINE / LAN / QUIT); the save messages say "Please don't turn off your device."
 
 ## Xbox vs. PC
@@ -301,7 +302,7 @@ plugged into one console: the host is player 1 (blue corner), the other player i
   player chooses **HOST**, sets the rules and gets a four-letter code; the other chooses **JOIN** and types that code.
   The games connect directly when they can, and through the server when they cannot. Saved servers are kept in
   `servers.txt` beside the game (address, name and invite code, one a line; delete a line to forget a server).
-- The server software and a guide for running one are not public yet. LAN play, and LAN play over Tailscale, need no
+- The server software and a guide to setting one up come later. LAN play, and LAN play over Tailscale, need no
   server.
 
 ## Requirements
@@ -399,8 +400,8 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 <sup>[(Back to top)](#table-of-contents)</sup>
 
 - **The boxers' limbs smooth too** with smooth motion, on every graphics card.
-- **Online play:** the server software and a guide to running one.
-- **The Mac build** packaged as an app.
+- **Online play:** the server software and a guide to setting one up.
+- **The Mac build** notarized, so it opens with a plain double click.
 
 ## Community and support
 <sup>[(Back to top)](#table-of-contents)</sup>
