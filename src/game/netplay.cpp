@@ -66,6 +66,7 @@ inline unsigned long GetCurrentThreadId() {
 #include <algorithm>
 #include <array>
 #include <vector>
+#include <cctype>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1071,9 +1072,269 @@ sockaddr_in LanAddr(uint32_t ip_host_order, uint16_t port) {
 void LanStray(const void* p, int n, const sockaddr_in& from) {
     if (!g.lan || g.side != 0 || n != int(sizeof(LanHello))) return;
     const LanHello& h = *static_cast<const LanHello*>(p);
-    if (h.magic == kLanMagic && h.kind == 1 && h.nonce == lan.nonce) LanSend(2, h.nonce, from);
+    if (h.magic == kLanMagic && h.kind == 1 && h.nonce == lan.nonce) LanSend(2, h.nonce, g.peer);
+    (void)from;
 }
 }  // namespace
+
+
+// ONLINE (menus.cpp): a server of the player's choosing (server/fn2_server.py; its address typed in, never built in)
+// pairs a host and a joiner by a four-letter code and tells each the other's public and local address. Both then call
+// each other on those (hole punching: the joiner sends the LAN hello, the host sends punches so its own router lets
+// the joiner's in); after 2 s the joiner also calls through the server, which forwards the packets of a paired couple
+// unchanged (the relay). Whichever hello arrives first sets the path; the session is then the LAN one.
+namespace {
+constexpr uint16_t kServerPort = 41960;
+struct Online {
+    enum Stage { kOff, kInfo, kHost, kJoin, kPunch, kDone, kFailed };
+    bool on = false;
+    Stage stage = kOff;
+    sockaddr_in server{};
+    uint32_t nonce = 0, session = 0;
+    std::string code, name, error, invite;  // invite: the player's invite code for this server (8 letters and digits)
+    int players = 0;
+    bool invite_refused = false;
+    sockaddr_in cand[2]{};  // the other player's public and local address
+    std::chrono::steady_clock::time_point began{}, last{}, punch_began{};
+    bool relayed = false;
+} online;
+std::mutex online_lock;  // the menus read the state on their own thread
+
+void OnlineFail(const std::string& why) {
+    online.stage = Online::kFailed;
+    online.error = why;
+    LOGR("net: online: %s", why.c_str());
+}
+
+void ServerSend(uint8_t type, const std::vector<uint8_t>& body) {
+    // the nonce (the body's first four bytes), the invite code, the rest
+    std::vector<uint8_t> p = {'F', 'N', '2', 'S', type};
+    p.insert(p.end(), body.begin(), body.begin() + 4);
+    for (int k = 0; k < 8; k++) p.push_back(uint8_t(k < int(online.invite.size()) ? online.invite[k] : ' '));
+    p.insert(p.end(), body.begin() + 4, body.end());
+    sendto(g.sock, (const char*)p.data(), int(p.size()), 0, (const sockaddr*)&online.server, sizeof online.server);
+}
+void Put32(std::vector<uint8_t>& v, uint32_t x) { for (int k = 0; k < 4; k++) v.push_back(uint8_t(x >> (8 * k))); }
+void Put16(std::vector<uint8_t>& v, uint16_t x) { v.push_back(uint8_t(x)), v.push_back(uint8_t(x >> 8)); }
+uint32_t Get32(const uint8_t* p) { return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24; }
+uint16_t Get16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
+
+// this PC's address toward the server (the route's interface) and our port: the local address a joiner on the same
+// network as the host reaches it by
+void PutLocal(std::vector<uint8_t>& v) {
+    in_addr ip{};
+    SOCKET t = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (t != INVALID_SOCKET) {
+        if (!connect(t, (const sockaddr*)&online.server, sizeof online.server)) {
+            sockaddr_in me{};
+            socklen_t n = sizeof me;
+            if (!getsockname(t, (sockaddr*)&me, &n)) ip = me.sin_addr;
+        }
+        closesocket(t);
+    }
+    sockaddr_in bound{};
+    socklen_t n = sizeof bound;
+    getsockname(g.sock, (sockaddr*)&bound, &n);
+    const uint8_t* b = (const uint8_t*)&ip;
+    v.insert(v.end(), b, b + 4);
+    Put16(v, ntohs(bound.sin_port));
+}
+
+// "1.2.3.4" or "1.2.3.4:port" (a name works too)
+bool ServerAddress(const std::string& text, sockaddr_in& out) {
+    std::string host = text;
+    uint16_t port = kServerPort;
+    if (const size_t c = text.rfind(':'); c != std::string::npos) {
+        host = text.substr(0, c);
+        port = uint16_t(std::atoi(text.c_str() + c + 1));
+    }
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (host.empty() || !port || getaddrinfo(host.c_str(), nullptr, &hints, &res) || !res) return false;
+    out = *(sockaddr_in*)res->ai_addr;
+    out.sin_port = htons(port);
+    freeaddrinfo(res);
+    return true;
+}
+
+bool OnlineStart(const std::string& server, const std::string& invite, Online::Stage stage, int role) {
+    Init();
+    if (g.on) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    online = Online{};
+    for (char c : invite)  // as the server keeps it: capitals, no dash
+        if (std::isalnum((unsigned char)c)) online.invite += char(std::toupper((unsigned char)c));
+    if (!LanSocket(0)) return false;  // (Winsock started too, before the address is looked up)
+    online.on = true;
+    lan.role = role;
+    if (!ServerAddress(server, online.server)) {
+        OnlineFail("the address " + server + " is not one this PC can find");
+        return true;
+    }
+    online.stage = stage;
+    online.nonce = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1;
+    online.began = std::chrono::steady_clock::now();
+    lan.role = role;
+    lan.nonce = 0;
+    return true;
+}
+
+// a message from the server (magic FN2S, type, body)
+void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
+    if (!online.on || from.sin_addr.s_addr != online.server.sin_addr.s_addr || from.sin_port != online.server.sin_port) return;
+    std::lock_guard<std::mutex> hold(online_lock);
+    const uint8_t type = p[4];
+    p += 5, n -= 5;
+    if (n < 4 || Get32(p) != online.nonce) return;
+    if (type == 2 && n >= 11 && online.stage == Online::kInfo) {  // INFO_R
+        online.players = Get16(p + 6);
+        const int len = std::min<int>(p[10], n - 11);
+        online.name.assign((const char*)p + 11, len);
+        online.stage = Online::kDone;
+        LOGR("net: online: the server is \"%s\" (protocol %u, %d players)", online.name.c_str(), Get16(p + 4), online.players);
+    } else if (type == 4 && n >= 8 && online.stage == Online::kHost) {  // HOSTED
+        std::string code((const char*)p + 4, 4);
+        if (code != online.code) LOGR("net: online: hosting, code %s", code.c_str());
+        online.code = code;
+    } else if (type == 6 && n >= 21 && (online.stage == Online::kHost || online.stage == Online::kJoin)) {  // PEER
+        online.session = Get32(p + 4);
+        for (int k = 0; k < 2; k++) {
+            sockaddr_in& a = online.cand[k];
+            a = {};
+            a.sin_family = AF_INET;
+            std::memcpy(&a.sin_addr, p + 9 + 6 * k, 4);
+            a.sin_port = htons(Get16(p + 13 + 6 * k));
+        }
+        lan.nonce = online.session;
+        online.stage = Online::kPunch;
+        online.punch_began = std::chrono::steady_clock::now();
+        online.last = {};
+        char a[64] = {}, b[64] = {};
+        inet_ntop(AF_INET, &online.cand[0].sin_addr, a, sizeof a);
+        inet_ntop(AF_INET, &online.cand[1].sin_addr, b, sizeof b);
+        LOGR("net: online: paired (session %08X): the other player at %s:%u, locally %s:%u", online.session, a,
+             ntohs(online.cand[0].sin_port), b, ntohs(online.cand[1].sin_port));
+    } else if (type == 7 && n >= 5) {  // ERROR
+        const uint8_t why = p[4];
+        online.invite_refused = why == 5;
+        OnlineFail(why == 5   ? "the server did not accept the invite code"
+                   : why == 1 ? "no fight is waiting with that code"
+                   : why == 2 ? "the host plays another version of the game"
+                   : why == 3 ? "the server is full"
+                              : "the server is busy, try again");
+    }
+}
+
+// each menu frame before a session: the server asked again, punches sent; true: nothing else this frame
+bool OnlineTick(std::chrono::steady_clock::time_point now) {
+    if (!online.on) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    const auto since = [&](auto t) { return std::chrono::duration_cast<std::chrono::milliseconds>(now - t).count(); };
+    switch (online.stage) {
+    case Online::kInfo:
+        if (since(online.began) > 6000) {
+            OnlineFail("the server did not answer");
+        } else if (since(online.last) >= 500) {
+            online.last = now;
+            std::vector<uint8_t> b;
+            Put32(b, online.nonce);
+            ServerSend(1, b);
+        }
+        break;
+    case Online::kHost:
+        if (online.code.empty() && since(online.began) > 6000) {
+            OnlineFail("the server did not answer");
+        } else if (since(online.last) >= (online.code.empty() ? 500 : 1000)) {
+            online.last = now;
+            std::vector<uint8_t> b;
+            Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
+            ServerSend(3, b);
+        }
+        break;
+    case Online::kJoin:
+        if (since(online.began) > 6000) {
+            OnlineFail("the server did not answer");
+        } else if (since(online.last) >= 500) {
+            online.last = now;
+            std::vector<uint8_t> b;
+            Put32(b, online.nonce), Put32(b, kLanVersion);
+            for (int k = 0; k < 4; k++) b.push_back(uint8_t(k < int(online.code.size()) ? online.code[k] : ' '));
+            PutLocal(b);
+            ServerSend(5, b);
+        }
+        break;
+    case Online::kPunch:
+        if (since(online.punch_began) > 15000) {
+            OnlineFail("could not reach the other player");
+        } else if (since(online.last) >= 200) {
+            online.last = now;
+            // the joiner calls; the host punches (kind 3, which nobody takes), so its router lets the joiner's in
+            // FN2_ONLINE_RELAY=1 (a test): no direct calls, the relay only
+            static const bool relay_only = std::getenv("FN2_ONLINE_RELAY") && *std::getenv("FN2_ONLINE_RELAY") == '1';
+            const uint32_t kind = lan.role == 2 ? 1 : 3;
+            for (const auto& c : online.cand)
+                if (c.sin_port && c.sin_addr.s_addr && !relay_only) LanSend(kind, online.session, c);
+            if (lan.role == 2 && (relay_only || since(online.punch_began) > 2000)) LanSend(1, online.session, online.server);  // relay
+            if (lan.role == 1) {  // the server's answer again, should our PEER have been lost (and the lobby kept)
+                std::vector<uint8_t> b;
+                Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
+                if (since(online.punch_began) < 3000) ServerSend(3, b);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return online.stage == Online::kFailed || online.stage == Online::kDone;
+}
+
+void OnlineLinked(const sockaddr_in& path) {
+    if (!online.on) return;
+    std::lock_guard<std::mutex> hold(online_lock);
+    online.relayed = path.sin_addr.s_addr == online.server.sin_addr.s_addr && path.sin_port == online.server.sin_port;
+    online.stage = Online::kDone;
+    online.on = false;
+    LOGR("net: online: linked %s", online.relayed ? "through the server (relay)" : "directly");
+}
+}  // namespace
+
+bool OnlineInfo(const std::string& server, const std::string& invite) {  // role 3: asking
+    return OnlineStart(server, invite, Online::kInfo, 3);
+}
+bool OnlineHost(const std::string& server, const std::string& invite) { return OnlineStart(server, invite, Online::kHost, 1); }
+bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code) {
+    if (!OnlineStart(server, invite, Online::kJoin, 2)) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    if (online.stage == Online::kJoin) online.code = code;
+    return true;
+}
+// 0 waiting, 1 done (an INFO answer: name and players), -1 failed (why), -2 the invite code was refused
+int OnlineState(std::string& name, int& players, std::string& code, std::string& why) {
+    std::lock_guard<std::mutex> hold(online_lock);
+    name = online.name, players = online.players, code = online.code, why = online.error;
+    if (online.stage == Online::kFailed) return online.invite_refused ? -2 : -1;
+    if (online.stage == Online::kDone) return 1;
+    return 0;
+}
+void OnlineStop() {
+    {
+        std::lock_guard<std::mutex> hold(online_lock);
+        if (!online.on) return;
+        if (online.stage == Online::kHost || online.stage == Online::kPunch) {
+            std::vector<uint8_t> b;
+            Put32(b, 0);
+            ServerSend(8, b);  // BYE: our lobby goes
+        }
+        online = Online{};
+    }
+    if (!g.on) {
+        lan.role = 0;
+        if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+        g.sock = INVALID_SOCKET;
+    }
+}
+bool OnlineRelayed() { return online.relayed; }
 
 
 bool LanHost(std::string& address) {
@@ -1208,30 +1469,42 @@ void LanEnter(X86Context& ctx) {
 void LanPoll() {
     if (!lan.role || g.on || g.sock == INVALID_SOCKET) return;
     const auto now = std::chrono::steady_clock::now();
-    if (lan.role == 2 && now - lan.last >= std::chrono::milliseconds(250)) {
+    if (OnlineTick(now)) return;
+    if (lan.role == 2 && !online.on && now - lan.last >= std::chrono::milliseconds(250)) {
         lan.last = now;
         LanSend(1, lan.nonce, LanAddr(INADDR_BROADCAST, lan.port));
         LanSend(1, lan.nonce, LanAddr(INADDR_LOOPBACK, lan.port));
         if (lan.join_to.sin_family) LanSend(1, lan.nonce, lan.join_to);
     }
-    LanHello h;
+    uint8_t buf[512];
     for (;;) {
         sockaddr_in from{};
         socklen_t from_len = sizeof from;
-        const int n = recvfrom(g.sock, (char*)&h, sizeof h, 0, (sockaddr*)&from, &from_len);
+        const int n = recvfrom(g.sock, (char*)buf, sizeof buf, 0, (sockaddr*)&from, &from_len);
         if (n < 0) return;
-        if (n != int(sizeof h) || h.magic != kLanMagic) continue;
+        if (n >= 5 && !std::memcmp(buf, "FN2S", 4)) {
+            OnlineMessage(buf, n, from);
+            continue;
+        }
+        if (n != int(sizeof(LanHello))) continue;
+        LanHello h;
+        std::memcpy(&h, buf, sizeof h);
+        if (h.magic != kLanMagic) continue;
         if (h.version != kLanVersion) {
             LOGR("net: LAN: a copy of another build called (version %u, ours %u)", h.version, kLanVersion);
             continue;
         }
+        // online: only the player the server paired us with (its session number), once the server has told us
+        if (online.on && (online.stage != Online::kPunch || h.nonce != online.session)) continue;
         if (lan.role == 1 && h.kind == 1) {
             lan.nonce = h.nonce;
             for (int k = 0; k < 3; k++) LanSend(2, h.nonce, from);
+            OnlineLinked(from);
             return LanBegin(0, from);
         }
         if (lan.role == 2 && h.kind == 2 && h.nonce == lan.nonce) {
             fn2::LanRulesIn(h.rules);
+            OnlineLinked(from);
             return LanBegin(1, from);
         }
     }

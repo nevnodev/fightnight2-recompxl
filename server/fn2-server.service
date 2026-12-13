@@ -1,0 +1,24 @@
+[Unit]
+Description=Fight Night Round 2 online server (lobby codes, hole punching, relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/fn2-server.env
+ExecStart=/usr/bin/python3 /opt/fn2-server/fn2_server.py
+User=fn2
+# the invite codes: /var/lib/fn2-server/invites.json (fn2-invite new|list|revoke)
+StateDirectory=fn2-server
+StateDirectoryMode=0750
+Restart=always
+RestartSec=3
+# it needs nothing but its UDP port
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -19,6 +19,10 @@
 // Return; the bytes after it are Pop, so the stream stays walkable.
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <deque>
+#include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -312,7 +316,7 @@ bool PcPageShown();     // pc_page.cpp
 void PcFightKey();      // pc_page.cpp: X on the fight's pause menu
 // X on a fight's pause menu: PC Settings in the pause menu's own Settings panel (pc_page.cpp); X on Options is Options'
 // own key handler's (pc_page.cpp too). The press reaches the game: the pause menu's handler is what opens it.
-void LanPopupPad(const input::Pad& pad);
+void LanPopupPad(input::Pad& pad);
 void PcSettingsKey(input::Pad& pad) {
     LanPopupPad(pad);
     static bool was = false;
@@ -326,26 +330,188 @@ void PcSettingsKey(input::Pad& pad) {
 }  // namespace fn2
 
 // The title menu's popup (see the top). A button press (or B) names what comes next; goPlayOnline then shows it.
+// The sixth row's popup offers ONLINE or LAN PLAY / QUIT. ONLINE goes through the saved servers (servers.txt beside the
+// game: "address<TAB>name" a line, the name the server gave when it was added), or adds one by its address; then HOST
+// (the LAN rules screen, then a code from the server to give the other player) or JOIN (the code typed in). Typing
+// happens in the popup itself: the PC keyboard types, and a controller picks each character with the d-pad (up and
+// down change it, right goes on to the next, left erases). The popup is shown again as its text changes (LanPopupTick,
+// each title-menu frame), a moment after typing stops; each character is said as it is typed.
 namespace fn2 {
+uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path);  // lan_rules.cpp
+namespace net {
+bool OnlineInfo(const std::string& server, const std::string& invite);
+bool OnlineHost(const std::string& server, const std::string& invite);
+bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code);
+int OnlineState(std::string& name, int& players, std::string& code, std::string& why);
+void OnlineStop();
+}  // namespace net
 namespace {
-enum class Pop { None, Choice, Quit, Lan, WaitHost, WaitJoin };
+enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, EnterInvite, Online, EnterCode, Message };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
-bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the LAN PLAY / QUIT row did
+bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the sixth row did
 std::string g_address;     // this PC's addresses, while hosting
+bool g_online = false;     // HOST chose online: the rules screen's START hosts on the server
+struct Server { std::string address, name, invite; };
+std::vector<Server> g_servers;  // servers.txt
+size_t g_server = 0;            // the one shown (g_servers.size(): "add a server")
+std::string g_server_addr, g_server_name, g_server_invite;  // the one in use
+int g_server_players = 0;
+std::string g_entry;            // the text being typed (an address or a code)
+std::string g_message;          // Pop::Message's text
+std::string g_code;             // our code while hosting, as last shown
+std::mutex g_keys_lock;
+std::deque<uint8_t> g_keys;     // the window's characters while an entry popup is up
+std::atomic<bool> g_entry_up{false};
+std::chrono::steady_clock::time_point g_typed{};  // the last change to the entry (the popup shown again after it)
+bool g_dirty = false;
+Pop g_reshow = Pop::None;       // show this popup again at the next title-menu frame
+
+const char* kCodeLetters = "ABCDEFGHJKLMNPQRSTUVWXYZ";  // the server's (no I or O)
+const char* kAddrChars = "0123456789.:";
+const char* kInviteChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  // the server's invite codes (no I, O, 0 or 1)
+const char* EntrySet() {
+    return g_up == Pop::EnterCode ? kCodeLetters : g_up == Pop::EnterInvite ? kInviteChars : kAddrChars;
+}
+
+std::filesystem::path ServersFile() { return app::ExeDir() / "servers.txt"; }
+void LoadServers() {
+    g_servers.clear();
+    std::ifstream f(ServersFile());
+    std::string line;
+    while (std::getline(f, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line[0] == '#') continue;
+        Server s;
+        size_t at = 0;
+        for (std::string* field : {&s.address, &s.name, &s.invite}) {
+            const size_t tab = line.find('\t', at);
+            *field = line.substr(at, tab == std::string::npos ? std::string::npos : tab - at);
+            if (tab == std::string::npos) break;
+            at = tab + 1;
+        }
+        if (!s.address.empty()) g_servers.push_back(s);
+    }
+}
+void SaveServer(const std::string& address, const std::string& name, const std::string& invite) {
+    LoadServers();
+    bool found = false;
+    for (auto& s : g_servers)
+        if (s.address == address) s.name = name, s.invite = invite, found = true;
+    if (!found) g_servers.push_back({address, name, invite});
+    std::ofstream f(ServersFile(), std::ios::trunc);
+    f << "# Fight Night Round 2 online servers: address<TAB>name<TAB>invite code, one a line (delete a line to forget a server)\n";
+    for (const auto& s : g_servers) f << s.address << '\t' << s.name << '\t' << s.invite << '\n';
+}
+std::string Upper(std::string s) {
+    for (char& c : s) c = char(std::toupper((unsigned char)c));
+    return s;
+}
+// a code or an address said a character at a time ("G R M S", "1 4 9 dot 2 8")
+std::string Spelled(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (!out.empty()) out += ' ';
+        out += c == '.' ? std::string("DOT") : c == ':' ? std::string("COLON") : std::string(1, c);
+    }
+    return out;
+}
+bool Entering() { return g_up == Pop::EnterAddr || g_up == Pop::EnterCode || g_up == Pop::EnterInvite; }
+void Typed(char c) {
+    const bool letters = g_up != Pop::EnterAddr;
+    if (letters) c = char(std::toupper((unsigned char)c));
+    const size_t max = g_up == Pop::EnterCode ? 4 : g_up == Pop::EnterInvite ? 8 : 21;
+    if (!c || !std::strchr(EntrySet(), c) || g_entry.size() >= max) return;
+    g_entry += c;
+    const std::string said = c == '.' ? "dot" : c == ':' ? "colon" : std::string(1, c);
+    Speak(said.c_str());
+    g_dirty = true, g_typed = std::chrono::steady_clock::now();
+}
+void Erase() {
+    if (g_entry.empty()) return;
+    const char c = g_entry.back();
+    g_entry.pop_back();
+    const std::string said = std::string(c == '.' ? "dot" : c == ':' ? "colon" : std::string(1, c)) + " deleted";
+    Speak(said.c_str());
+    g_dirty = true, g_typed = std::chrono::steady_clock::now();
+}
+// up or down: the last character changed to the next or previous one (none yet: the first one)
+void Cycle(int dir) {
+    const char* set = EntrySet();
+    const int n = int(std::strlen(set));
+    if (g_entry.empty()) g_entry += set[dir > 0 ? 0 : n - 1];
+    else {
+        const char* at = std::strchr(set, g_entry.back());
+        const int i = at ? int(at - set) : 0;
+        g_entry.back() = set[(i + dir + n) % n];
+    }
+    const char c = g_entry.back();
+    const std::string said = c == '.' ? "dot" : c == ':' ? "colon" : std::string(1, c);
+    Speak(said.c_str());
+    g_dirty = true, g_typed = std::chrono::steady_clock::now();
+}
 }  // namespace
 
-// each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey). The popup's texts now go through the
-// text callback (PopupTextSet), so the menu reader says them and follows the highlight itself: nothing to do here.
-void LanPopupPad(const input::Pad&) {}
+// each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey). While an entry popup is up the d-pad
+// and the left stick type instead of moving the highlight (A is then always OK, B CANCEL), and with the keyboard in
+// use its bindings are held off: the characters type (OnlineTypingMessage).
+void LanPopupPad(input::Pad& pad) {
+    static uint16_t was = 0;
+    if (!g_entry_up) {
+        was = pad.buttons;
+        return;
+    }
+    if (input::UsingKeyboard()) {
+        pad.buttons = 0;
+        std::memset(pad.analog, 0, sizeof pad.analog);
+        pad.lx = pad.ly = pad.rx = pad.ry = 0;
+        was = 0;
+        return;
+    }
+    uint16_t dirs = pad.buttons & 0x0F;
+    if (pad.ly > 16000) dirs |= 1;
+    if (pad.ly < -16000) dirs |= 2;
+    if (pad.lx < -16000) dirs |= 4;
+    if (pad.lx > 16000) dirs |= 8;
+    const uint16_t edge = dirs & uint16_t(~was);
+    was = dirs;
+    // A is always OK and B CANCEL (the popup's highlight starts on its second button, and the d-pad types here)
+    static bool a_was = false, b_was = false;
+    const bool a = pad.analog[0] > 128, b = pad.analog[1] > 128;
+    const bool a_edge = a && !a_was, b_edge = b && !b_was;
+    a_was = a, b_was = b;
+    pad.analog[0] = pad.analog[1] = 0;
+    if (edge || a_edge || b_edge) {
+        std::lock_guard<std::mutex> hold(g_keys_lock);
+        if (a_edge) g_keys.push_back(13);
+        if (b_edge) g_keys.push_back(27);
+        if (edge & 1) g_keys.push_back(0x80);  // up: the next character
+        if (edge & 2) g_keys.push_back(0x81);  // down
+        if (edge & 4) g_keys.push_back(8);     // left: erase
+        if (edge & 8) g_keys.push_back(0x82);  // right: a new character
+    }
+    pad.buttons &= uint16_t(~0x0F);
+    pad.lx = pad.ly = 0;
+}
+
+// the window thread: characters while an entry popup is up (true: taken)
+bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
+    if (msg != 0x102 || !g_entry_up || app::OverlayOpen()) return false;  // WM_CHAR
+    if ((wp == 13 || wp == 27) && (lp & (1 << 30))) return true;  // held on: once only
+    std::lock_guard<std::mutex> hold(g_keys_lock);
+    if (g_keys.size() < 64 && wp < 0x80) g_keys.push_back(uint8_t(wp));
+    return true;
+}
 
 // 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
     g_chosen = true;
+    g_entry_up = false;
     switch (g_up) {
     case Pop::None: g_next = Pop::Quit; break;  // B
-    case Pop::Choice: g_next = button == 0 ? Pop::Lan : Pop::Quit; break;
+    case Pop::Choice: g_next = button == 0 ? Pop::Servers : Pop::More; break;
+    case Pop::More: g_next = button == 0 ? Pop::Lan : Pop::Quit; break;
     case Pop::Quit:
         g_next = Pop::None;
         if (button == 0) {
@@ -356,20 +522,90 @@ void LanButton(int button) {
     case Pop::Lan:
         if (button == 0) {
             g_next = Pop::None;
+            g_online = false;
             LanRulesHost();  // the rules screen first; START there hosts (LanHostWait)
         } else {
             g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
         }
         break;
+    case Pop::Servers:
+        if (button == 0 && g_server < g_servers.size()) {
+            g_server_addr = g_servers[g_server].address;
+            g_server_invite = g_servers[g_server].invite;
+            g_next = net::OnlineInfo(g_server_addr, g_server_invite) ? Pop::Contacting : Pop::None;
+        } else if (button == 0) {
+            g_entry.clear();
+            g_next = Pop::EnterAddr;
+        } else if (g_servers.empty()) {
+            g_next = Pop::None;  // nothing to go on to: B leaves
+        } else {
+            g_server = (g_server + 1) % (g_servers.size() + 1);
+            g_next = Pop::Servers;
+        }
+        break;
+    case Pop::EnterAddr:
+        if (button == 0 && !g_entry.empty()) {
+            g_server_addr = g_entry;
+            g_server_invite.clear();
+            g_next = net::OnlineInfo(g_server_addr, g_server_invite) ? Pop::Contacting : Pop::None;
+        } else {
+            g_next = button == 0 ? Pop::EnterAddr : Pop::Servers;
+        }
+        break;
+    case Pop::Contacting:
+        if (button == 0) {
+            net::OnlineStop();
+            g_next = Pop::Servers;
+        } else {
+            g_next = Pop::Contacting;
+        }
+        break;
+    case Pop::EnterInvite:
+        if (button == 0 && g_entry.size() == 8) {
+            g_server_invite = g_entry;
+            g_next = net::OnlineInfo(g_server_addr, g_server_invite) ? Pop::Contacting : Pop::None;
+        } else if (button == 0) {
+            Speak("An invite code has eight letters and numbers.");
+            g_next = Pop::EnterInvite;
+        } else {
+            g_next = Pop::Servers;
+        }
+        break;
+    case Pop::Online:
+        net::OnlineStop();
+        if (button == 0) {
+            g_next = Pop::None;
+            g_online = true;
+            LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
+        } else {
+            g_entry.clear();
+            g_next = Pop::EnterCode;
+        }
+        break;
+    case Pop::EnterCode:
+        if (button == 0 && g_entry.size() == 4) {
+            g_next = net::OnlineJoin(g_server_addr, g_server_invite, g_entry) ? Pop::WaitJoin : Pop::None;
+            g_online = true;
+        } else if (button == 0) {
+            Speak("A code has four letters.");
+            g_next = Pop::EnterCode;
+        } else {
+            g_next = Pop::Online;
+        }
+        break;
     case Pop::WaitHost:
     case Pop::WaitJoin:
         if (button == 0) {
-            net::LanCancel();
+            if (g_online) net::OnlineStop();
+            else net::LanCancel();
             g_next = Pop::None;
-            Speak("LAN play cancelled.");
+            Speak(g_online ? "Online play cancelled." : "LAN play cancelled.");
         } else {
             g_next = g_up;  // keep waiting: shown again
         }
+        break;
+    case Pop::Message:
+        g_next = Pop::None;
         break;
     }
     g_up = Pop::None;
@@ -386,6 +622,9 @@ bool LanPopup() {
     std::string text;
     switch (what) {
     case Pop::Choice:
+        title = "PLAY / QUIT", text = "PLAY ONLINE, OR CHOOSE LAN PLAY OR QUIT?", b0 = "ONLINE", b1 = "LAN PLAY / QUIT";
+        break;
+    case Pop::More:
         title = "LAN PLAY / QUIT", text = "PLAY ON YOUR NETWORK, OR QUIT THE GAME?", b0 = "LAN PLAY", b1 = "QUIT GAME";
         break;
     case Pop::Quit:
@@ -398,17 +637,69 @@ bool LanPopup() {
     case Pop::Lan:
         text = "HOST A FIGHT ON YOUR NETWORK, OR JOIN ONE THAT IS WAITING?", b0 = "HOST", b1 = "JOIN";
         break;
+    case Pop::Servers:
+        title = "ONLINE";
+        LoadServers();
+        if (g_server > g_servers.size()) g_server = 0;
+        if (g_server < g_servers.size()) {
+            const Server& s = g_servers[g_server];
+            text = "SERVER " + std::to_string(g_server + 1) + " OF " + std::to_string(g_servers.size()) + ": " +
+                   (s.name.empty() ? s.address : Upper(s.name) + ", AT " + s.address) + ". PLAY ON IT, OR SEE THE NEXT?";
+            b0 = "PLAY HERE", b1 = "NEXT";
+        } else {
+            text = g_servers.empty() ? "NO SERVERS SAVED YET. ADD ONE BY TYPING ITS ADDRESS?"
+                                     : "ADD ANOTHER SERVER BY TYPING ITS ADDRESS?";
+            b0 = "ADD SERVER", b1 = g_servers.empty() ? "BACK" : "NEXT";
+        }
+        break;
+    case Pop::EnterAddr:
+        title = "ADD SERVER";
+        text = "SERVER ADDRESS: " + g_entry + "_   TYPE IT, OR USE THE D-PAD: UP AND DOWN PICK, RIGHT NEXT, LEFT ERASE.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    case Pop::Contacting:
+        title = "ONLINE", text = "CONTACTING THE SERVER AT " + g_server_addr + "...", b0 = "CANCEL", b1 = "KEEP WAITING";
+        break;
+    case Pop::EnterInvite:
+        title = "INVITE CODE";
+        text = "THIS SERVER NEEDS AN INVITE CODE: " + (g_entry.size() > 4 ? g_entry.substr(0, 4) + "-" + g_entry.substr(4) : g_entry) +
+               "_   TYPE ITS EIGHT LETTERS AND NUMBERS, OR USE THE D-PAD: UP AND DOWN PICK, RIGHT NEXT, LEFT ERASE.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    case Pop::Online:
+        title = "ONLINE";
+        text = Upper(g_server_name.empty() ? g_server_addr : g_server_name) + ". " + std::to_string(g_server_players) +
+               (g_server_players == 1 ? " PLAYER" : " PLAYERS") + " ON IT. HOST A FIGHT AND GET A CODE, OR JOIN ONE WITH ITS CODE?";
+        b0 = "HOST", b1 = "JOIN";
+        break;
+    case Pop::EnterCode:
+        title = "JOIN";
+        text = "THE FIGHT'S CODE: " + g_entry + "_   TYPE ITS FOUR LETTERS, OR USE THE D-PAD: UP AND DOWN PICK, RIGHT NEXT, LEFT ERASE.";
+        b0 = "JOIN", b1 = "BACK";
+        break;
+    case Pop::Message:
+        title = "ONLINE", text = g_message, b0 = "OK", b1 = "OK";
+        break;
     case Pop::WaitHost:
-        text = "WAITING FOR A PLAYER TO JOIN. " + LanRulesText() + ".";
+        if (g_online) {
+            title = "ONLINE";
+            text = g_code.empty() ? "GETTING A CODE FROM THE SERVER..."
+                                  : "YOUR CODE IS " + Spelled(g_code) + ". GIVE IT TO THE OTHER PLAYER. WAITING FOR THEM TO JOIN. " +
+                                        LanRulesText() + ".";
+        } else {
+            text = "WAITING FOR A PLAYER TO JOIN. " + LanRulesText() + ".";
 #ifdef _WIN32
-        if (!g_address.empty()) text += " THIS PC: " + g_address;
+            if (!g_address.empty()) text += " THIS PC: " + g_address;
 #else
-        if (!g_address.empty()) text += " THIS MAC: " + g_address;
+            if (!g_address.empty()) text += " THIS MAC: " + g_address;
 #endif
+        }
         b0 = "CANCEL", b1 = "KEEP WAITING";
         break;
     default:
-        text = "LOOKING FOR A FIGHT TO JOIN ON YOUR NETWORK.", b0 = "CANCEL", b1 = "KEEP LOOKING";
+        if (g_online) title = "ONLINE", text = "JOINING FIGHT " + Spelled(g_entry) + "...";
+        else text = "LOOKING FOR A FIGHT TO JOIN ON YOUR NETWORK.";
+        b0 = "CANCEL", b1 = g_online ? "KEEP WAITING" : "KEEP LOOKING";
         break;
     }
     PopupText(0, title);
@@ -416,14 +707,78 @@ bool LanPopup() {
     PopupText(2, b0);
     PopupText(3, b1);
     g_up = what;
+    g_entry_up = what == Pop::EnterAddr || what == Pop::EnterCode || what == Pop::EnterInvite;
+    g_dirty = false;
     return true;
+}
+
+// each title-menu frame with no session (lan_rules.cpp's tick): the typed keys, the server's answers, and the popup
+// shown again when its text changed
+void LanPopupTick(X86Context& ctx) {
+    if (Screen() != "MAINMENU") return;
+    std::deque<uint8_t> keys;
+    {
+        std::lock_guard<std::mutex> hold(g_keys_lock);
+        keys.swap(g_keys);
+    }
+    int press = -1;
+    for (uint8_t k : keys) {
+        if (!Entering()) break;
+        if (k == 13) press = 0;
+        else if (k == 27) press = 1;
+        else if (k == 8) Erase();
+        else if (k == 0x80) Cycle(1);
+        else if (k == 0x81) Cycle(-1);
+        else if (k == 0x82) {
+            Typed(EntrySet()[0]);
+        } else Typed(char(k));
+        if (press >= 0) break;
+    }
+    if (press >= 0) {  // Enter or Escape: the popup's button, as if pressed
+        LanCallAS(ctx, "close", "_root.gStdPopup");
+        LanButton(press);
+        LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
+        return;
+    }
+    std::string name, code, why;
+    int players = 0;
+    Pop show = Pop::None;
+    if (g_up == Pop::Contacting || g_up == Pop::WaitHost || g_up == Pop::WaitJoin) {
+        const int st = g_online || g_up == Pop::Contacting ? net::OnlineState(name, players, code, why) : 0;
+        if (st == -2 && g_up == Pop::Contacting) {  // this server wants an invite code (or a new one)
+            net::OnlineStop();
+            g_entry.clear();
+            Speak(g_server_invite.empty() ? "This server needs an invite code." : "The server did not accept the invite code.");
+            show = Pop::EnterInvite;
+        } else if (st < 0) {
+            g_message = Upper(why) + ".";
+            net::OnlineStop();
+            show = Pop::Message;
+        } else if (g_up == Pop::Contacting && st > 0) {
+            g_server_name = name, g_server_players = players;
+            SaveServer(g_server_addr, name, g_server_invite);
+            Speak(("Connected to " + name + ".").c_str());
+            show = Pop::Online;
+        } else if (g_up == Pop::WaitHost && g_online && code != g_code) {
+            g_code = code;
+            show = Pop::WaitHost;
+        }
+    }
+    if (Entering() && g_dirty && std::chrono::steady_clock::now() - g_typed > std::chrono::milliseconds(700))
+        show = g_up;
+    if (show == Pop::None) return;
+    LanCallAS(ctx, "close", "_root.gStdPopup");
+    g_up = Pop::None;
+    g_chosen = true;
+    g_next = show;
+    LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
 }
 
 // AptCb_Text (0xCCCE0, access_hooks.cpp) is about to set a text field (obj +0x54, its string ID): the popup's four
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
-    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "LAN PLAY / QUIT"  // the sixth title row
+    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "ONLINE / LAN / QUIT"  // the sixth title row
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"
@@ -446,6 +801,16 @@ void PopupTextDone(uint32_t obj, uint32_t own) {
 
 // the LAN rules were kept (lan_rules.cpp): host, the waiting popup shown at the next goPlayOnline
 bool LanHostWait() {
+    if (g_online) {
+        g_code.clear();
+        if (!net::OnlineHost(g_server_addr, g_server_invite)) {
+            Speak("Online play could not start.");
+            return false;
+        }
+        g_chosen = true;
+        g_next = Pop::WaitHost;
+        return true;
+    }
     if (!net::LanHost(g_address)) {
         Speak("LAN play could not start: the network port is in use.");
         return false;
@@ -456,7 +821,7 @@ bool LanHostWait() {
 }
 
 // the session began (netplay.cpp closes the popup): no popup up any more
-void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false; }
+void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false; }
 }  // namespace fn2
 
 // RefPack: (source, destination), the size out

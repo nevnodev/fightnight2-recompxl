@@ -27,6 +27,7 @@ extern void Speak(const char* utf8);  // access.cpp
 namespace fn2 {
 std::string Screen();          // screens.cpp
 bool LanHostWait();            // menus.cpp: host and show the waiting popup at the next goPlayOnline
+void LanPopupTick(X86Context& ctx);  // menus.cpp: the online popups' typing and answers
 namespace net {
 bool On();
 }
@@ -254,8 +255,12 @@ void LanRulesEnd() {
     if (g_restore) LOGR("fn2: LAN rules: our own settings go back");
 }
 
+// menus.cpp: ActionScript by name, no arguments
+uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path) { return CallAS(ctx, fn, path, {}); }
+
 // each title-menu pad update with no session (netplay.cpp)
 void LanRulesTick(X86Context& ctx) {
+    LanPopupTick(ctx);
     bool open = false, wait = false;
     std::string restore;
     {

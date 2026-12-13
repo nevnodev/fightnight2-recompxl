@@ -22,6 +22,25 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - Online play: a server of the player's choosing, invite codes, lobby codes, hole punching, relay
+- server/fn2_server.py: one Python file (stdlib only), UDP 41960. A host gets a four-letter code, a joiner sends it,
+  the server tells each the other's public and local address; the games call each other directly, else through the
+  server, which forwards a paired couple's packets unchanged (relay). Invite codes (per player, `fn2-invite
+  new|list|revoke`, file re-read within 5 s); without one a message gets only a refusal no bigger than itself, 10 wrong
+  codes ignore an address for 10 min; `--open` / FN2_SERVER_OPEN=1 for a public server. install.sh + systemd unit
+  (fn2 user, StateDirectory, hardened), README for anyone running one. Deployed on NevEd's Vultr VPS (Ubuntu 26.10).
+- Game (netplay.cpp OnlineInfo/Host/Join/State/Stop; menus.cpp popups): the sixth title row is ONLINE / LAN / QUIT.
+  ONLINE lists saved servers (servers.txt beside the game: address, name, invite), adds one by its address (typed on
+  the PC keyboard, or the d-pad: up/down pick, right next, left erase; A OK, B cancel), asks for an invite code when
+  the server wants one, then HOST (the LAN rules screen, A keeps; the popup then gives the code) or JOIN (the code
+  typed). Pairing then runs the LAN hello, so the session is the LAN one. Popups are shown again (close +
+  goPlayOnline) as their text changes; typed characters are said. FN2_ONLINE_RELAY=1 tests the relay alone.
+- Tested on two copies on this PC against the live server: invite refused/accepted, code RFGH joined and linked
+  directly (local address), relay-only run linked through the server (round trip 49 ms, input delay 4-5 frames) and
+  played into a fight. Every epoch reports "desync at frame ~6" both ways, as the 2026-12-12 LAN logs did
+  (fn2-net-a): not from this change.
+- Next: two different networks (NevEd and a friend), a whole fight over the relay, reader wording on the new popups.
+
 ### 2026-12-12 - Haymakers wind up fully; comma by message; EA Extras' tutorial movies play
 - Haymakers: the stick recognizer (0x124BB) keeps a wind-up float at the input slot's +0x6C, 0 to 1: how far the stick
   went back from where it came into the punch's zone, against the punch table's +0x10 (0x200, 45 degrees). Space's old

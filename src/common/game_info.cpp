@@ -29,10 +29,11 @@ const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick posi
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
 bool PunchKeyMessage(uint32_t msg, uintptr_t wp, intptr_t lp);  // punch_input.cpp: the comma by message
 bool TypingMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);  // src/game/typing.cpp
+bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp);  // src/game/menus.cpp: the online popups' typing
 // the window's messages: characters for the on-screen keyboard while it is open, then F9 and F11
 bool WindowMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     PunchKeyMessage(msg, wp, lp);
-    return TypingMessage(hwnd, msg, wp, lp, result) || HudKey(hwnd, msg, wp, lp, result);
+    return OnlineTypingMessage(msg, wp, lp) || TypingMessage(hwnd, msg, wp, lp, result) || HudKey(hwnd, msg, wp, lp, result);
 }
 
 
