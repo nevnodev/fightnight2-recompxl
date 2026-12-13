@@ -396,6 +396,10 @@ size_t g_player = 0;
 int g_players_total = 0, g_players_first = 0;
 int g_act = 0;                   // the action shown (PlayerActions)
 std::string g_new_name;          // the server's new name, while the owner types its welcome
+// the online menus' back stack: the menu screens shown on the way here (B and BACK go to the one before)
+std::vector<Pop> g_trail;
+size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: the item it was on
+std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
 std::string g_message;          // Pop::Message's text
@@ -575,6 +579,29 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
            (copied ? "IT'S COPIED: PASTE IT INTO A MESSAGE TO THEM." : "WRITE IT DOWN FOR THEM.") +
            " THEY SIGN IN WITH THEIR EMAIL AND THIS CODE.";
 }
+bool IsMenu(Pop p) {
+    return p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
+           p == Pop::PlayerAct || p == Pop::Fights;
+}
+// a popup shown: a menu screen joins the trail (one already on it: back to it, the rest dropped)
+void Track(Pop p) {
+    if (p == Pop::None) return g_trail.clear();
+    if (!IsMenu(p)) return;
+    const auto at = std::find(g_trail.begin(), g_trail.end(), p);
+    if (at != g_trail.end()) g_trail.erase(at + 1, g_trail.end());
+    else g_trail.push_back(p);
+}
+Pop AskPlayers(int first);
+Pop AskList(int first);
+// back: the menu screen before this one (lists asked again, as they now are); none: the popup closes
+Pop Back() {
+    if (!g_trail.empty() && g_trail.back() == g_up) g_trail.pop_back();
+    if (g_trail.empty()) return Pop::Choice;  // the servers list's back: the title's PLAY / QUIT popup
+    const Pop to = g_trail.back();
+    if (to == Pop::Players) return g_keep_player = g_player, AskPlayers(g_players_first);
+    if (to == Pop::Fights) return g_keep_fight = g_fight, AskList(g_fights_first);
+    return to;
+}
 Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
     const auto dev = DeviceId();
@@ -651,7 +678,8 @@ Pop Answered(const std::vector<uint8_t>& a) {
             at += 7 + a[at + 6];
             g_players.push_back(p);
         }
-        g_player = 0;
+        g_player = g_keep_player < g_players.size() ? g_keep_player : 0;
+        g_keep_player = SIZE_MAX;
         return Pop::Players;
     }
     case Ask::Act: {
@@ -696,7 +724,8 @@ Pop Answered(const std::vector<uint8_t>& a) {
             at += 1 + (at < a.size() ? a[at] : 0);
             g_fights.push_back(f);
         }
-        g_fight = 0;
+        g_fight = g_keep_fight < g_fights.size() ? g_keep_fight : 0;
+        g_keep_fight = SIZE_MAX;
         return Pop::Fights;
     }
     case Ask::SignIn:
@@ -801,6 +830,9 @@ void Cycle(int dir) {
 // use its bindings are held off: the characters type (OnlineTypingMessage).
 void LanPopupPad(input::Pad& pad) {
     static uint16_t was = 0;
+    static bool b_held = false;
+    if (pad.analog[1] > 128 && !b_held && IsMenu(g_up)) g_back = true;
+    b_held = pad.analog[1] > 128;
     if (!g_entry_up) {
         was = pad.buttons;
         return;
@@ -847,11 +879,18 @@ bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
     return true;
 }
 
-// 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up
+// 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up; 2: B on a
+// menu screen (back)
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
     g_chosen = true;
     g_entry_up = false;
+    if (button == 1 && IsMenu(g_up) && g_back.exchange(false)) button = 2;  // the popup took B as its second button
+    if (button == 2) {  // B on a menu: back
+        g_next = Back();
+        if (g_next == Pop::None) net::OnlineStop();
+        return;
+    }
     switch (g_up) {
     case Pop::None: g_next = Pop::Quit; break;  // B
     case Pop::Choice: g_next = button == 0 ? Pop::Servers : Pop::More; break;
@@ -985,7 +1024,7 @@ void LanButton(int button) {
         else if (g_role == 2) {
             g_entry = g_server_name;
             g_next = Pop::EnterServerName;
-        } else g_next = Pop::Online;
+        } else g_next = Back();
         break;
     case Pop::Players:
         if (button == 0 && g_player < g_players.size()) {
@@ -995,7 +1034,7 @@ void LanButton(int button) {
             const int next = g_players_first + int(g_players.size());
             g_next = AskPlayers(next < g_players_total ? next : 0);
         } else if (g_player >= g_players.size()) {
-            g_next = Pop::Admin;
+            g_next = Back();
         } else {
             g_player++;
             g_next = Pop::Players;
@@ -1006,7 +1045,7 @@ void LanButton(int button) {
         if (acts.empty()) {
             g_next = Pop::Players;
         } else if (button == 0 && acts[g_act % acts.size()].first == 0) {
-            g_next = AskPlayers(g_players_first);  // back, the list as it now is
+            g_next = Back();  // the list, as it now is
         } else if (button == 0) {
             std::vector<uint8_t> f;
             const uint32_t id = g_players[g_player].id;
@@ -1049,7 +1088,7 @@ void LanButton(int button) {
             const int next = g_fights_first + int(g_fights.size());
             g_next = AskList(next < g_fights_total ? next : 0);
         } else if (g_fights.empty() || g_fight >= g_fights.size()) {
-            g_next = Pop::Online;  // back
+            g_next = Back();
         } else {
             g_fight++;
             g_next = Pop::Fights;
@@ -1274,6 +1313,7 @@ bool LanPopup() {
     PopupText(2, b0);
     PopupText(3, b1);
     g_up = what;
+    Track(what);
     g_entry_up = IsEntry(what);
     g_dirty = false;
     return true;
@@ -1289,7 +1329,9 @@ void LanPopupTick(X86Context& ctx) {
         keys.swap(g_keys);
     }
     int press = -1;
+    if (g_back.exchange(false) && IsMenu(g_up)) press = 2;
     for (uint8_t k : keys) {
+        if (press >= 0) break;
         if (!Entering()) break;
         if (k == 13) press = 0;
         else if (k == 27) press = 1;
