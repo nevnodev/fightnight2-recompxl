@@ -349,7 +349,8 @@ bool OnlineInfo(const std::string& server, const std::string& key);
 std::string OnlineServerKey();
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
 int OnlineAnswer(std::vector<uint8_t>& answer, std::string& why);
-bool OnlineHost(const std::string& server, const std::string& invite);
+bool OnlineHost(const std::string& server, const std::string& rules);
+uint32_t OnlineBuild();
 bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code);
 int OnlineState(std::string& name, int& players, std::string& code, std::string& why);
 void OnlineStop();
@@ -359,9 +360,9 @@ void Random(void* out, size_t n);
 }
 namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
-                 EnterEmail, EnterNick, EnterFn, Asking, LostCode };
+                 EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
-enum class Ask { None, Check, Register, NewCode, SignIn, Resume };
+enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
                  kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked };
 Pop g_up = Pop::None;      // the popup showing
@@ -378,6 +379,11 @@ int g_role = 0;                 // 2 owner, 1 admin
 Ask g_ask = Ask::None;
 Pop g_message_next = Pop::None; // where Pop::Message's OK goes
 std::string g_fn_note;          // EnterFn's first words ("WELCOME BACK, ...")
+struct Fight { std::string code, nick, rules; };
+std::vector<Fight> g_fights;     // the server's join list, a page of it
+size_t g_fight = 0;              // the one shown (g_fights.size(): the end of the page)
+int g_fights_total = 0, g_fights_first = 0;
+std::string g_joining;           // the host's nickname, while joining
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
 std::string g_message;          // Pop::Message's text
@@ -507,6 +513,13 @@ Pop AskSignIn(const std::string& code) {
     f.insert(f.end(), dev.begin(), dev.end());
     return StartAsk(Ask::SignIn, 0x15, f);
 }
+Pop AskList(int first) {
+    std::vector<uint8_t> f;
+    const uint32_t build = net::OnlineBuild();
+    for (int k = 0; k < 4; k++) f.push_back(uint8_t(build >> (8 * k)));
+    f.push_back(uint8_t(first));
+    return StartAsk(Ask::List, 0x18, f);
+}
 Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
     const auto dev = DeviceId();
@@ -567,6 +580,24 @@ Pop Answered(const std::vector<uint8_t>& a) {
         if (st == kOk) return Say("A NEW FN CODE IS ON ITS WAY TO " + g_email + ". YOUR OLD ONE NO LONGER WORKS.", Pop::EnterFn);
         if (st == kEmailSoon) return Say("ONE CODE EMAIL EVERY 20 MINUTES. TRY AGAIN IN " + Wait(wait) + ".", Pop::EnterFn);
         return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::EnterFn);
+    case Ask::List: {
+        if (st != kOk || a.size() < 4) return Say("THE SERVER DID NOT SEND THE LIST OF FIGHTS.", Pop::Online);
+        g_fights.clear();
+        g_fights_total = a[1], g_fights_first = a[2];
+        size_t at = 4;
+        for (int k = 0; k < a[3] && at + 4 < a.size(); k++) {
+            Fight f;
+            f.code.assign((const char*)a.data() + at, 4);
+            at += 4;
+            f.nick = str_at(at);
+            at += 1 + (at < a.size() ? a[at] : 0);
+            f.rules = str_at(at);
+            at += 1 + (at < a.size() ? a[at] : 0);
+            g_fights.push_back(f);
+        }
+        g_fight = 0;
+        return Pop::Fights;
+    }
     case Ask::SignIn:
     case Ask::Resume:
         if (st == kOk) {
@@ -822,8 +853,23 @@ void LanButton(int button) {
             g_online = true;
             LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
         } else {
-            g_entry.clear();
-            g_next = Pop::EnterCode;
+            g_next = AskList(0);  // the fights waiting, by their hosts' nicknames
+        }
+        break;
+    case Pop::Fights:
+        if (button == 0 && g_fight < g_fights.size()) {
+            g_entry = g_fights[g_fight].code;
+            g_joining = g_fights[g_fight].nick;
+            g_next = net::OnlineJoin(g_server_addr, "", g_entry) ? Pop::WaitJoin : Pop::None;
+            g_online = true;
+        } else if (button == 0) {  // look again: the next page, or from the start
+            const int next = g_fights_first + int(g_fights.size());
+            g_next = AskList(next < g_fights_total ? next : 0);
+        } else if (g_fights.empty() || g_fight >= g_fights.size()) {
+            g_next = Pop::Online;  // back
+        } else {
+            g_fight++;
+            g_next = Pop::Fights;
         }
         break;
     case Pop::EnterCode:
@@ -927,9 +973,26 @@ bool LanPopup() {
         text = "SEND A NEW FN CODE TO " + g_email + "? YOUR OLD CODE WILL STOP WORKING.";
         b0 = "SEND", b1 = "BACK";
         break;
+    case Pop::Fights:
+        title = "JOIN";
+        if (g_fight < g_fights.size()) {
+            const Fight& f = g_fights[g_fight];
+            text = "FIGHT " + std::to_string(g_fights_first + g_fight + 1) + " OF " + std::to_string(g_fights_total) + ", HOSTED BY " + f.nick +
+                   (f.rules.empty() ? std::string() : ", " + f.rules) + ". JOIN IT, OR SEE THE NEXT?";
+            b0 = "JOIN", b1 = "NEXT";
+        } else if (g_fights.empty()) {
+            text = "NO FIGHTS ARE WAITING ON THIS SERVER. LOOK AGAIN, OR GO BACK AND HOST ONE?";
+            b0 = "LOOK AGAIN", b1 = "BACK";
+        } else {
+            text = g_fights_first + int(g_fights.size()) < g_fights_total ? "SEE MORE FIGHTS, OR GO BACK?"
+                                                                           : "THAT'S ALL THE FIGHTS WAITING. LOOK AGAIN, OR GO BACK?";
+            b0 = "LOOK AGAIN", b1 = "BACK";
+        }
+        break;
     case Pop::Asking:
         title = "ONLINE";
-        text = g_ask == Ask::Register   ? "REGISTERING " + g_nick + "..."
+        text = g_ask == Ask::List       ? std::string("GETTING THE FIGHTS WAITING...")
+               : g_ask == Ask::Register ? "REGISTERING " + g_nick + "..."
                : g_ask == Ask::NewCode  ? "ASKING FOR A NEW FN CODE..."
                : g_ask == Ask::Check    ? "CHECKING " + g_email + "..."
                                         : std::string("SIGNING IN...");
@@ -939,7 +1002,7 @@ bool LanPopup() {
         title = "ONLINE";
         text = (g_nick.empty() ? std::string() : "SIGNED IN AS " + g_nick + (g_role == 2 ? " (OWNER)" : g_role == 1 ? " (ADMIN)" : "") + ". ") +
                Upper(g_server_name.empty() ? g_server_addr : g_server_name) + ". " + std::to_string(g_server_players) +
-               (g_server_players == 1 ? " PLAYER" : " PLAYERS") + " ON IT. HOST A FIGHT AND GET A CODE, OR JOIN ONE WITH ITS CODE?";
+               (g_server_players == 1 ? " PLAYER" : " PLAYERS") + " ON IT. HOST A FIGHT, OR JOIN ONE THAT IS WAITING?";
         b0 = "HOST", b1 = "JOIN";
         break;
     case Pop::EnterCode:
@@ -953,9 +1016,9 @@ bool LanPopup() {
     case Pop::WaitHost:
         if (g_online) {
             title = "ONLINE";
-            text = g_code.empty() ? "GETTING A CODE FROM THE SERVER..."
-                                  : "YOUR CODE IS " + Spelled(g_code) + ". GIVE IT TO THE OTHER PLAYER. WAITING FOR THEM TO JOIN. " +
-                                        LanRulesText() + ".";
+            text = g_code.empty() ? "SENDING YOUR FIGHT TO THE SERVER..."
+                                  : "WAITING FOR SOMEONE TO JOIN. YOUR FIGHT IS IN THE SERVER'S JOIN LIST, HOSTED BY " + g_nick +
+                                        ": " + LanRulesText() + ".";
         } else {
             text = "WAITING FOR A PLAYER TO JOIN. " + LanRulesText() + ".";
 #ifdef _WIN32
@@ -967,7 +1030,7 @@ bool LanPopup() {
         b0 = "CANCEL", b1 = "KEEP WAITING";
         break;
     default:
-        if (g_online) title = "ONLINE", text = "JOINING FIGHT " + Spelled(g_entry) + "...";
+        if (g_online) title = "ONLINE", text = "JOINING THE FIGHT HOSTED BY " + g_joining + "...";
         else text = "LOOKING FOR A FIGHT TO JOIN ON YOUR NETWORK.";
         b0 = "CANCEL", b1 = g_online ? "KEEP WAITING" : "KEEP LOOKING";
         break;
@@ -1084,7 +1147,7 @@ void PopupTextDone(uint32_t obj, uint32_t own) {
 bool LanHostWait() {
     if (g_online) {
         g_code.clear();
-        if (!net::OnlineHost(g_server_addr, g_server_invite)) {
+        if (!net::OnlineHost(g_server_addr, LanRulesText())) {
             Speak("Online play could not start.");
             return false;
         }

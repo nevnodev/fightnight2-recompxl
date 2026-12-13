@@ -127,8 +127,13 @@ def main():
         sam_code = acc.norm_code(re.search(r"FN code (\S+)", out).group(1))
         st = g3.ask(0x15, s8("sam@example.com") + s8(sam_code) + g3.device, 0x16)
         assert st[5] == acc.OK, st
-        st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 5]), 3658), 4)
+        st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 5]), 3658) + s8("3 ROUNDS OF 1 MINUTE"), 4)
         lobby = st[5:9]
+        st = g3.ask(0x18, struct.pack("<IB", 2, 0), 0x19)  # the join list: NevEd's fight
+        assert st[5:9] == bytes([0, 1, 0, 1]) and st[9:13] == lobby and st[14:19] == b"NevEd", st
+        assert st[20:40] == b"3 ROUNDS OF 1 MINUTE", st
+        st = g.ask(0x18, struct.pack("<IB", 2, 0), 0x19)  # (not your own)
+        assert st[6] == 0, st
         st = g3.ask(5, struct.pack("<I4s4sH", 2, lobby, bytes([192, 168, 1, 6]), 3658), 6)
         assert st[22] == 5 and st[23:28] == b"NevEd", st
         st = g.recv(6)

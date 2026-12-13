@@ -25,7 +25,9 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x14 NEW_CODE     email                         -> 0x13 RESULT   (a new FN code by email: one lost)
   0x15 SIGN_IN      email, FN code, device (16)   -> 0x16 WELCOME  status u8, login pass (16), role u8, nickname
   0x17 RESUME       login pass (16), device (16)  -> 0x16 WELCOME  (login pass zeros)
-  3    HOST         build u32, local ip (4), local port u16                -> 4 HOSTED  code (4)
+  0x18 LIST         build u32, first u8           -> 0x19 FIGHTS   status u8, total u8, first u8, count u8, then
+                                                     each fight: code (4), host's nickname, its rules (strings)
+  3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
   8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
@@ -88,7 +90,8 @@ BAD_INVITES_BEFORE_BAN = 10
 BAN_SECONDS = 600
 DEFAULT_STATE = "/var/lib/fn2-server"
 INFO3, INFO3_R, SEALED_C, SEALED_S = 9, 10, 0x20, 0x21
-CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME = range(0x10, 0x18)
+CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST, FIGHTS = range(0x10, 0x1A)
+LIST_BYTES = 420         # a FIGHTS answer's fights fit in this much (the rest on the next page)
 E_SIGN_IN = 6
 INFO3_SIZE = 96
 KEY_IDLE = 3600.0        # a game key not heard from for this long is forgotten (the game signs in again)
@@ -178,7 +181,9 @@ class Invites:
 class Lobby:
     def __init__(self, code, addr, nonce, build, local, gkey=None):
         self.code, self.addr, self.nonce, self.build, self.local = code, addr, nonce, build, local
+        self.seen_first = time.monotonic()
         self.gkey = gkey  # protocol 3: the host's game key (its answers are sealed)
+        self.rules = ""   # protocol 3: the host's rules, said in the join list
         self.seen = time.monotonic()
         self.session = None
 
@@ -306,6 +311,7 @@ class Server(asyncio.DatagramProtocol):
 
     def on_host(self, body, addr, gkey=None):
         nonce, build, lip, lport = struct.unpack_from("<II4sH", body)
+        rules = get_str(body, 14)[0][:120] if gkey and len(body) > 14 else ""
         lobby = self.by_host.get(addr)
         if lobby and lobby.nonce == nonce:
             lobby.seen = time.monotonic()
@@ -323,6 +329,7 @@ class Server(asyncio.DatagramProtocol):
             while code in self.lobbies:
                 code = "".join(secrets.choice(CODE_LETTERS) for _ in range(4))
             lobby = Lobby(code, addr, nonce, build, (lip, lport), gkey)
+            lobby.rules = rules
             self.lobbies[code] = lobby
             self.by_host[addr] = lobby
             logging.info("lobby %s hosted by %s %s:%d", code, gkey.nick if gkey else "", *addr)
@@ -391,9 +398,11 @@ class Server(asyncio.DatagramProtocol):
         kind = msg[0]
         (rid,) = struct.unpack_from("<I", msg, 1)
         body = msg[5:]
-        if kind in (HOST, JOIN, BYE):
+        if kind in (HOST, JOIN, BYE, LIST):
             if gkey.account is None:
                 return self.error(rid, E_SIGN_IN, addr, gkey)
+            if kind == LIST:
+                return self.on_list(rid, body, addr, gkey)
             body = msg[1:5] + body  # the request id is the v2 nonce
             if kind == HOST:
                 return self.on_host(body, addr, gkey)
@@ -409,6 +418,21 @@ class Server(asyncio.DatagramProtocol):
             return
         self.answers[(cpub, rid)] = [None, time.monotonic()]
         asyncio.get_running_loop().create_task(self.account_request(kind, rid, body, cpub, gkey, addr))
+
+    def on_list(self, rid, body, addr, gkey):
+        """the fights waiting (protocol 3, this build), oldest first, as many as fit from the first asked for"""
+        build, first = struct.unpack_from("<IB", body)
+        waiting = sorted((l for l in self.lobbies.values() if l.gkey and not l.session and l.build == build
+                          and l.gkey is not gkey), key=lambda l: l.seen_first)
+        out, count = b"", 0
+        for lobby in waiting[first:]:
+            entry = lobby.code.encode() + put_str(lobby.gkey.nick, 40) + put_str(lobby.rules, 120)
+            if len(out) + len(entry) > LIST_BYTES:
+                break
+            out += entry
+            count += 1
+        head = struct.pack("<BIBBBB", FIGHTS, rid, 0, min(len(waiting), 255), first, count)
+        self.send(gkey.seal(head + out), addr)
 
     async def account_request(self, kind, rid, body, cpub, gkey, addr):
         a, ip = self.accounts, addr[0]

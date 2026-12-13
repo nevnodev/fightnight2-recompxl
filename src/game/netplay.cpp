@@ -1110,6 +1110,7 @@ struct Online {
     bool relayed = false;
     std::string pinned;        // the server's key as saved (hex; empty: none yet)
     std::string peer_nick;     // protocol 3: the other player's nickname
+    std::string rules;         // protocol 3: the host's rules, for the server's join list
     int flags = 0;             // INFO3_R's flags (1: accounts)
     uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
     std::vector<uint8_t> ask_fields, answer;
@@ -1266,7 +1267,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         online.stage = Online::kDone;
         LOGR("net: online: the server is \"%s\" (protocol %u, %d players, accounts %d)", online.name.c_str(), Get16(p + 4),
              online.players, online.flags & 1);
-    } else if ((type == 0x11 || type == 0x13 || type == 0x16) && online.stage == Online::kAsk) {  // account answers
+    } else if ((type == 0x11 || type == 0x13 || type == 0x16 || type == 0x19) && online.stage == Online::kAsk) {  // answers
         online.answer.assign(p + 4, p + n);
         online.answered = true;
         online.stage = Online::kDone;
@@ -1311,6 +1312,18 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
     }
 }
 
+// HOST's fields: the nonce, the build, our local address; protocol 3 adds the rules (the join list says them)
+std::vector<uint8_t> HostBody() {
+    std::vector<uint8_t> b;
+    Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
+    if (sealing.ready) {
+        const size_t n = std::min<size_t>(online.rules.size(), 120);
+        b.push_back(uint8_t(n));
+        b.insert(b.end(), online.rules.begin(), online.rules.begin() + n);
+    }
+    return b;
+}
+
 // each menu frame before a session: the server asked again, punches sent; true: nothing else this frame
 bool OnlineTick(std::chrono::steady_clock::time_point now) {
     if (!online.on) return false;
@@ -1343,9 +1356,7 @@ bool OnlineTick(std::chrono::steady_clock::time_point now) {
             OnlineFail("the server did not answer");
         } else if (since(online.last) >= (online.code.empty() ? 500 : 1000)) {
             online.last = now;
-            std::vector<uint8_t> b;
-            Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
-            ServerSend(3, b);
+            ServerSend(3, HostBody());
         }
         break;
     case Online::kJoin:
@@ -1373,9 +1384,7 @@ bool OnlineTick(std::chrono::steady_clock::time_point now) {
                 if (c.sin_port && c.sin_addr.s_addr && !relay_only) LanSend(kind, online.session, c);
             if (lan.role == 2 && (relay_only || since(online.punch_began) > 2000)) LanSend(1, online.session, online.server);  // relay
             if (lan.role == 1) {  // the server's answer again, should our PEER have been lost (and the lobby kept)
-                std::vector<uint8_t> b;
-                Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
-                if (since(online.punch_began) < 3000) ServerSend(3, b);
+                if (since(online.punch_began) < 3000) ServerSend(3, HostBody());
             }
         }
         break;
@@ -1430,7 +1439,14 @@ std::string OnlinePeerNick() {
     std::lock_guard<std::mutex> hold(online_lock);
     return online.peer_nick;
 }
-bool OnlineHost(const std::string& server, const std::string& invite) { return OnlineStart(server, invite, Online::kHost, 1); }
+// rules: what the join list says about this fight (protocol 3)
+bool OnlineHost(const std::string& server, const std::string& rules) {
+    if (!OnlineStart(server, "", Online::kHost, 1)) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    online.rules = rules;
+    return true;
+}
+uint32_t OnlineBuild() { return kLanVersion; }
 bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code) {
     if (!OnlineStart(server, invite, Online::kJoin, 2)) return false;
     std::lock_guard<std::mutex> hold(online_lock);
