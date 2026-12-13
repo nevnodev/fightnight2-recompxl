@@ -3,8 +3,8 @@
 </p>
 
 <p align="center">
-  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-1f6feb?style=for-the-badge">
-  <img alt="Renderer: Direct3D 12 and 11" src="https://img.shields.io/badge/renderer-Direct3D%2012%20%2B%2011-b8860b?style=for-the-badge">
+  <img alt="Platform: Windows and macOS" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011%20%C2%B7%20macOS-1f6feb?style=for-the-badge">
+  <img alt="Renderer: Direct3D 12, 11 and Vulkan" src="https://img.shields.io/badge/renderer-D3D12%20%C2%B7%20D3D11%20%C2%B7%20Vulkan-b8860b?style=for-the-badge">
   <img alt="Static recompilation of the Xbox game" src="https://img.shields.io/badge/Xbox-static%20recompilation-2ea043?style=for-the-badge">
 </p>
 
@@ -21,14 +21,18 @@
 **The 2005 Xbox boxing game, running natively on PC.** This is not an emulator. The game's own x86 code is statically
 recompiled with the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) toolkit into a Windows program, with
 a new renderer, sound and input underneath: true widescreen up to 21:9 and beyond, smooth motion at high frame rates,
-sharper graphics, mouse and keyboard with Total Punch Control on the mouse, modern pads, and the PC settings a key
-away.
+sharper graphics, modern pads, and the PC settings a key away.
+
+This is a fork of [hk21x's port](https://github.com/hk21x/fightnight2-recomp), which made all of that. The fork adds
+playing against a friend over a LAN (online play is coming soon), full keyboard and mouse play, a Mac build and a built-in screen
+reader; see [What this fork adds](#what-this-fork-adds).
 
 > [!NOTE]
 > This project does not include any game assets. You need your own copy of the Xbox game to build and play.
 
 ## Table of contents
 
+- [What this fork adds](#what-this-fork-adds)
 - [Xbox vs. PC](#xbox-vs-pc)
 - [Features](#features)
 - [Widescreen and the HUD](#widescreen-and-the-hud)
@@ -37,6 +41,7 @@ away.
 - [Achievements](#achievements)
 - [Graphics settings](#graphics-settings)
 - [Controls](#controls)
+- [Playing against a friend over a LAN](#playing-against-a-friend-over-a-lan)
 - [Requirements](#requirements)
 - [Getting started](#getting-started)
 - [FAQ](#faq)
@@ -44,7 +49,26 @@ away.
 - [Roadmap](#roadmap)
 - [Community and support](#community-and-support)
 - [Building](#building)
+- [Accessibility: the built-in screen reader](#accessibility-the-built-in-screen-reader)
 - [Credits and legal](#credits-and-legal)
+
+## What this fork adds
+<sup>[(Back to top)](#table-of-contents)</sup>
+
+- **Two players over a network:** LAN PLAY (host or join on the same network, or over Tailscale and similar). The
+  two games run the fight in step, as the US release's online fights did. Online play through a server is coming
+  soon. See [Playing against a friend](#playing-against-a-friend-over-a-lan).
+- **Keyboard and mouse for the whole game:** a key for every punch (they follow your controller configuration),
+  haymakers on Space, blocks aimed with the number pad or the arrows, two ways of punching with the mouse (one made
+  for trackpads), clicking through the menus, and typing names straight into the on-screen keyboard. See
+  [Controls](#controls).
+- **A Mac build:** `FightNight2.app`, universal (Apple Silicon and Intel), drawn with Vulkan. Like the Windows
+  launcher it holds no game code: it builds it from your own disc at the first start.
+- **A built-in screen reader** for blind and low-vision players: see
+  [Accessibility](#accessibility-the-built-in-screen-reader).
+- **Smaller fixes:** saves take well under half the time they did and a one-second freeze at each save is gone; the
+  boot is about twice as fast; EA Extras' tutorial movies play instead of closing at once; Quit Game is back on the
+  title menu (the sixth row is LAN PLAY / QUIT); the save messages say "Please don't turn off your device."
 
 ## Xbox vs. PC
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -72,8 +96,10 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **PC Settings** | **F1** opens the settings window anywhere, over the game; the main ones are also in the game's own menus: **X** on Options and **X** on the pause menu. Saved in `settings.toml`. |
 | **Achievements** | 10, for the Career's wins, knockouts and belts, a created champ, the fight store and a retirement, kept in `achievements.toml` beside the game. |
 | **Unlock everything** | One setting (the **Game** page) makes every venue, boxer, and Create Champ and fight store item available; your save keeps its own progress. |
-| **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick. WASD moves, Shift leans, Space or the right mouse button blocks. |
+| **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl or the right mouse button blocks. WASD moves, Shift leans. |
 | **Mouse in the menus** | Click to choose, right click goes back, the wheel moves the selection. |
+| **Typing** | Names go straight into the on-screen keyboard from the PC keyboard: Enter is done, Escape cancels. |
+| **LAN play** | Host or join a fight against a friend from the title menu. |
 | **Controllers** | Xbox, PlayStation and Switch pads with hot plugging and rumble. **Modern button pictures** show today's Xbox pad: LB and RB for White and Black, LT and RT, View and Menu. |
 | **Quality of life** | Skip the intro movies, Quit Game on the title menu, hide the HUD (F9), F12 screenshots at full resolution, Alt+Enter for full screen, English, German or French, an optional boot splash (`splash.png` beside the game). |
 
@@ -206,27 +232,72 @@ the close-ups of the ring's corner post and ropes are enlarged twice.
 ## Controls
 <sup>[(Back to top)](#table-of-contents)</sup>
 
-The game's default controls (My Corner > Options > Controls, configuration 1). In a fight the mouse is the right
-stick: Total Punch Control's punches are its flicks.
+The keyboard and mouse play as controller 1. The punch keys follow the controller configuration chosen in the game
+(My Corner > Options > Controls): on configurations 1 and 2 they play the right stick's motions (Total Punch Control),
+on 3 to 6 they press the face buttons those configurations punch with. In a fight the mouse is the right stick.
 
-| Action | Keyboard and mouse | Pad |
+**In a fight**
+
+| Action | Keyboard and mouse | Pad (configuration 1) |
 |---|---|---|
-| Move | W A S D, arrows | left stick, d-pad |
-| Punch (Total Punch Control: jabs, hooks, uppercuts) | mouse flicks, I J K L | right stick |
+| Move | W A S D | left stick |
+| Jab, left / right | U / I, or number pad 7 / 9 | right stick |
+| Hook, left / right | J / K, or number pad 4 / 6 | right stick |
+| Uppercut, left / right | M / comma, or number pad 1 / 3 | right stick |
+| Haymaker | Space with a punch key | right stick, wound up |
+| Punch with the mouse | flick it (Mouse punching: stick speed), or move and pause (stick position, for trackpads) | right stick |
 | Lean; with a punch, to the body | Shift | LT |
-| Block | Space, right mouse button | RT |
+| Block | either Ctrl, or the right mouse button | RT |
+| Aim the block | while Ctrl is held: number pad 8 / 5 for the head / body, 7 9 4 6 to parry | right stick |
 | Signature punch | F, E | A, LB |
 | Illegal blow | G, R | B, RB |
 | Taunt | T | X |
 | Clinch | C | Y |
+| Left / right stick click | Z / V | L3 / R3 |
+| D-pad | arrows | d-pad |
 | Pause | Esc, P | Menu |
+
+The number pad needs NumLock on. A key you bind to something else in the settings window's **Controls** page keeps
+that binding instead of its punch; **Punch keys** and **Mouse punching** are on the **Game** page.
+
+**In the menus**
+
+| Action | Keyboard and mouse | Pad |
+|---|---|---|
+| Move the selection | arrows, wheel | d-pad, left stick |
+| Choose | Enter, left click | A |
+| Back | Backspace, right click | B |
+| Help | C | Y |
+| The screen's X action | T | X |
+| Back / Start buttons | Tab / Esc | View / Menu |
+| The on-screen keyboard | type letters and digits, Backspace deletes, Enter is done, Esc cancels | d-pad and A |
+
+Coming in the next update: the mouse pointer in the menus (the row under it highlighted), the block holding the
+mouse's aim while Ctrl is held, the arrows aiming the block, H for Help, and the fight's keys doing nothing in the
+menus.
+
+**Anywhere**
+
+| Action | Key | Pad |
+|---|---|---|
+| Settings window | F1 | Back + Start |
 | Hide the HUD | F9 | |
 | Screenshot | F12 | |
-| Settings window | F1 | Back + Start |
 | Full screen | Alt+Enter | |
-| Menus | click to choose, right click goes back, the wheel moves the selection; or arrows, Enter and Backspace | d-pad, A, B |
 
 Keys and buttons can be changed in the settings window's **Controls** page.
+
+## Playing against a friend over a LAN
+<sup>[(Back to top)](#table-of-contents)</sup>
+
+Both players need the same version of the game. The two copies play one fight in step, as if two controllers were
+plugged into one console: the host is player 1 (blue corner), the other player is player 2 (red).
+
+- Title menu, sixth row (**LAN PLAY / QUIT**), **LAN PLAY**. The host chooses **HOST** and sets the fight's rules on
+  the rules screen; the other player chooses **JOIN**, which finds the host on the same network.
+- For a network the search does not reach (Tailscale, ZeroTier, another subnet), put the host's address or name in a
+  file `lan-join.txt` beside the game on the joining PC. The game uses UDP port 41950.
+- **Online play** through a server, with invite and lobby codes, is coming soon.
 
 ## Requirements
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -234,6 +305,9 @@ Keys and buttons can be changed in the settings window's **Controls** page.
 - **Your own copy of the game:** the European Xbox release (PAL), title id 45410055, `default.xbe` SHA-1
   `8edb378c6f3d9f984751c0a58060485bda189c76`. An `.iso` image of your disc, or a folder with its files.
 - **Windows 10 or 11, 64 bit**, and a graphics card with Direct3D 12 (Direct3D 11 also works).
+- **Or a Mac:** Apple Silicon, or Intel (built but not yet tested), with Xcode's Command Line Tools installed
+  (`xcode-select --install`): the app compiles the game's code from your disc at the first start, in a minute or two
+  (about 23 s on an M1 Max).
 - **Tested on AMD and Intel Arc graphics:** an AMD Radeon RX 7900 XT and an Intel Arc A750. NVIDIA cards are expected
   to work, as nothing here is specific to a vendor, but have not been tested yet: please report how yours runs.
 - **Minimum spec:** any 64 bit processor from the last ten years and a Direct3D 12 graphics card run the game at its
@@ -266,6 +340,13 @@ Files, all under the `FightNight2` folder beside the launcher:
 - `launcher.log`, the launcher's log (send it with any problem)
 
 To remove everything, delete the launcher and its `FightNight2` folder (keep `play\hdd` if you want your saves).
+
+**On a Mac:** download the `FightNight2.app` zip from the release and unzip it. Beside the app, make a folder named
+`assets` and put your disc's `.iso` (or the disc's files) in it; the game looks for `assets` in the folder holding
+the app and up to five folders above. The app is not notarized, so open it the first time with right click (or
+Control-click) > **Open**, then **Open** again. The first start checks the disc and builds the game's code from it, in
+a minute or two; it needs Apple's Command Line Tools, which macOS offers to install if they are missing. Later starts
+go straight to the game. The app holds the runtime only, never the game's code.
 
 ## FAQ
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -305,11 +386,17 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 - **Smooth motion:** the boxers' limbs move at the game's 50 a second while the camera and the ring are smooth.
 - **My Gym:** the drills' instruction pop-ups stay at 16:9 in the middle of a wide screen.
 - **Not yet covered by testing:** NVIDIA graphics cards.
+- **LAN play** is new: a fight over a slow or lossy network runs with more input delay, and the fights
+  have not yet been tested between many different networks. Report what you see.
+- **The Mac build** is newer and less tested than the Windows one.
 
 ## Roadmap
 <sup>[(Back to top)](#table-of-contents)</sup>
 
 - **The boxers' limbs smooth too** with smooth motion, on every graphics card.
+- **Online play** through a server, and the server software with a guide to running one.
+- **The next update:** the mouse pointer in the menus, the held block, H for Help, menu-only keys, and typing fixes.
+- **The Mac build** packaged as an app.
 
 ## Community and support
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -328,9 +415,40 @@ For developers.
    tools for Windows** (`build.bat` offers to add the last two), and run `build.bat`. The first build recompiles the
    game and takes a while. `FightNight2.exe` is in `out\build\release`.
 
+On a Mac (Xcode's command line tools, CMake and the Vulkan SDK): `cmake --preset mac-release`, then
+`cmake --build --preset mac-release --target FightNight2` (a universal build).
+
+## Accessibility: the built-in screen reader
+<sup>[(Back to top)](#table-of-contents)</sup>
+
+The game can read its menus aloud for blind and low-vision players. Most players never notice it: it only turns on
+when a screen reader is running.
+
+- **Windows:** it speaks through [NVDA](https://www.nvaccess.org/), with NVDA's controller client
+  (`nvdaControllerClient64.dll`) beside the game; the release package includes it.
+- **Mac:** it speaks through VoiceOver.
+- **The setting:** **Screen reader** on the settings window's **General** page (`screen_reader` in `settings.toml`):
+  Automatic (on while NVDA or VoiceOver runs; the default), On or Off. It applies at the next start.
+
+What it reads:
+- Each menu screen's name, the highlighted item, and the item you reach each time you move.
+- Settings as "label, value", and the new value when you change one; popups and questions with their buttons.
+- Corner, boxer and venue select, Create Champ's rows and ratings, Career's screens and schedule, the fight store,
+  EA Trax, help screens, and the judges' scores after a fight.
+- The on-screen keyboard: the key you move to, and each letter typed or deleted.
+- My Gym's heavy bag and combo dummy with tones (high for the head, low for the body), and the cutman between rounds.
+- LAN popups, and the PC settings window (F1).
+
+**Keys:** Ctrl+Shift+R says the last announcement again. Ctrl+Shift+M writes a numbered marker in
+`logs\fn2-access.log`, which helps when reporting something that was not read right.
+
+NVDA's controller client is NV Access's, under the GNU LGPL 2.1.
+
 ## Credits and legal
 <sup>[(Back to top)](#table-of-contents)</sup>
 
+- [hk21x (Harry)](https://github.com/hk21x/fightnight2-recomp), who made the port this fork builds on: the
+  widescreen, smooth motion, graphics, PC settings, achievements and launcher are his work.
 - [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this is built on.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks.
 - [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus)
