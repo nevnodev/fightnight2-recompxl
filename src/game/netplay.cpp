@@ -63,6 +63,8 @@ inline unsigned long GetCurrentThreadId() {
 #endif
 #endif
 
+#include "crypto.h"
+
 #include <algorithm>
 #include <array>
 #include <vector>
@@ -1083,10 +1085,19 @@ void LanStray(const void* p, int n, const sockaddr_in& from) {
 // each other on those (hole punching: the joiner sends the LAN hello, the host sends punches so its own router lets
 // the joiner's in); after 2 s the joiner also calls through the server, which forwards the packets of a paired couple
 // unchanged (the relay). Whichever hello arrives first sets the path; the session is then the LAN one.
+//
+// Protocol 3 (accounts): INFO3 gives the server's public key; after it every message is sealed with the key this game
+// run shares with that server (crypto.h), and the account requests (OnlineAsk: an email checked, a registration, a
+// sign-in) are answered by request id. Hosting and joining then need the sign-in made under the same key.
 namespace {
 constexpr uint16_t kServerPort = 41960;
+struct Sealing {  // this game run's key pair, and the key shared with the server last asked (kept across stages)
+    bool made = false, ready = false;
+    uint8_t secret[32]{}, pub[32]{}, server_pub[32]{}, key[32]{};
+    sockaddr_in server{};
+} sealing;
 struct Online {
-    enum Stage { kOff, kInfo, kHost, kJoin, kPunch, kDone, kFailed };
+    enum Stage { kOff, kInfo, kHost, kJoin, kPunch, kDone, kFailed, kAsk };
     bool on = false;
     Stage stage = kOff;
     sockaddr_in server{};
@@ -1097,6 +1108,12 @@ struct Online {
     sockaddr_in cand[2]{};  // the other player's public and local address
     std::chrono::steady_clock::time_point began{}, last{}, punch_began{};
     bool relayed = false;
+    std::string pinned;        // the server's key as saved (hex; empty: none yet)
+    std::string peer_nick;     // protocol 3: the other player's nickname
+    int flags = 0;             // INFO3_R's flags (1: accounts)
+    uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
+    std::vector<uint8_t> ask_fields, answer;
+    bool answered = false;
 } online;
 std::mutex online_lock;  // the menus read the state on their own thread
 
@@ -1107,7 +1124,27 @@ void OnlineFail(const std::string& why) {
 }
 
 void ServerSend(uint8_t type, const std::vector<uint8_t>& body) {
-    // the nonce (the body's first four bytes), the invite code, the rest
+    if (sealing.ready && type != 9) {  // protocol 3: type, the nonce (request id), the fields; sealed
+        std::vector<uint8_t> msg = {type};
+        msg.insert(msg.end(), body.begin(), body.end());
+        uint8_t p[512];
+        if (msg.size() + 65 > sizeof p) return;
+        std::memcpy(p, "FN2S\x20", 5);
+        std::memcpy(p + 5, sealing.pub, 32);
+        crypto::Random(p + 37, 12);
+        crypto::Seal(sealing.key, p + 37, p, 5, msg.data(), msg.size(), p + 49);
+        const int n = int(49 + msg.size() + 16);
+        sendto(g.sock, (const char*)p, n, 0, (const sockaddr*)&online.server, sizeof online.server);
+        return;
+    }
+    if (type == 9) {  // INFO3: as long as its answer can be (96 bytes)
+        std::vector<uint8_t> p = {'F', 'N', '2', 'S', type};
+        p.insert(p.end(), body.begin(), body.end());
+        p.resize(96, 0);
+        sendto(g.sock, (const char*)p.data(), int(p.size()), 0, (const sockaddr*)&online.server, sizeof online.server);
+        return;
+    }
+    // protocol 2: the nonce (the body's first four bytes), the invite code, the rest
     std::vector<uint8_t> p = {'F', 'N', '2', 'S', type};
     p.insert(p.end(), body.begin(), body.begin() + 4);
     for (int k = 0; k < 8; k++) p.push_back(uint8_t(k < int(online.invite.size()) ? online.invite[k] : ' '));
@@ -1158,11 +1195,22 @@ bool ServerAddress(const std::string& text, sockaddr_in& out) {
     return true;
 }
 
+std::string Hex(const uint8_t* p, size_t n) {
+    static const char* d = "0123456789abcdef";
+    std::string s;
+    for (size_t k = 0; k < n; k++) s += d[p[k] >> 4], s += d[p[k] & 15];
+    return s;
+}
+
 bool OnlineStart(const std::string& server, const std::string& invite, Online::Stage stage, int role) {
     Init();
     if (g.on) return false;
     std::lock_guard<std::mutex> hold(online_lock);
     online = Online{};
+    if (!sealing.made) {
+        crypto::KeyPair(sealing.secret, sealing.pub);
+        sealing.made = true;
+    }
     for (char c : invite)  // as the server keeps it: capitals, no dash
         if (std::isalnum((unsigned char)c)) online.invite += char(std::toupper((unsigned char)c));
     if (!LanSocket(0)) return false;  // (Winsock started too, before the address is looked up)
@@ -1172,6 +1220,9 @@ bool OnlineStart(const std::string& server, const std::string& invite, Online::S
         OnlineFail("the address " + server + " is not one this PC can find");
         return true;
     }
+    if (stage == Online::kInfo || sealing.server.sin_addr.s_addr != online.server.sin_addr.s_addr ||
+        sealing.server.sin_port != online.server.sin_port)
+        sealing.ready = false;  // the server's key again first (INFO3)
     online.stage = stage;
     online.nonce = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1;
     online.began = std::chrono::steady_clock::now();
@@ -1184,10 +1235,42 @@ bool OnlineStart(const std::string& server, const std::string& invite, Online::S
 void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
     if (!online.on || from.sin_addr.s_addr != online.server.sin_addr.s_addr || from.sin_port != online.server.sin_port) return;
     std::lock_guard<std::mutex> hold(online_lock);
+    uint8_t opened[512];
+    if (p[4] == 0x21) {  // sealed: opened, then read as the message inside (FN2S, its type, its fields)
+        if (!sealing.ready || n < 5 + 12 + 16 + 5 || n - 17 + 4 > int(sizeof opened)) return;
+        std::memcpy(opened, "FN2S", 4);
+        if (!crypto::Open(sealing.key, p + 5, p, 5, p + 17, size_t(n - 17), opened + 4)) return;
+        p = opened, n = n - 17 - 16 + 4;
+    }
     const uint8_t type = p[4];
     p += 5, n -= 5;
     if (n < 4 || Get32(p) != online.nonce) return;
-    if (type == 2 && n >= 11 && online.stage == Online::kInfo) {  // INFO_R
+    if (type == 10 && n >= 44 && online.stage == Online::kInfo) {  // INFO3_R
+        online.players = Get16(p + 6);
+        online.flags = p[10];
+        const std::string key = Hex(p + 11, 32);
+        if (!online.pinned.empty() && online.pinned != key) {
+            OnlineFail("this server's key has changed since you last played on it. If the owner did not tell you so, "
+                       "someone may be pretending to be it");
+            return;
+        }
+        const int len = std::min<int>(p[43], n - 44);
+        online.name.assign((const char*)p + 44, len);
+        std::memcpy(sealing.server_pub, p + 11, 32);
+        sealing.server = online.server;
+        sealing.ready = crypto::SharedKey(sealing.key, sealing.secret, sealing.pub, sealing.server_pub);
+        if (!sealing.ready) {
+            OnlineFail("the server's key is not a usable one");
+            return;
+        }
+        online.stage = Online::kDone;
+        LOGR("net: online: the server is \"%s\" (protocol %u, %d players, accounts %d)", online.name.c_str(), Get16(p + 4),
+             online.players, online.flags & 1);
+    } else if ((type == 0x11 || type == 0x13 || type == 0x16) && online.stage == Online::kAsk) {  // account answers
+        online.answer.assign(p + 4, p + n);
+        online.answered = true;
+        online.stage = Online::kDone;
+    } else if (type == 2 && n >= 11 && online.stage == Online::kInfo) {  // INFO_R
         online.players = Get16(p + 6);
         const int len = std::min<int>(p[10], n - 11);
         online.name.assign((const char*)p + 11, len);
@@ -1207,6 +1290,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
             a.sin_port = htons(Get16(p + 13 + 6 * k));
         }
         lan.nonce = online.session;
+        if (p == opened + 5 && n >= 22) online.peer_nick.assign((const char*)p + 22, std::min<int>(p[21], n - 22));
         online.stage = Online::kPunch;
         online.punch_began = std::chrono::steady_clock::now();
         online.last = {};
@@ -1218,7 +1302,8 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
     } else if (type == 7 && n >= 5) {  // ERROR
         const uint8_t why = p[4];
         online.invite_refused = why == 5;
-        OnlineFail(why == 5   ? "the server did not accept the invite code"
+        OnlineFail(why == 6   ? "the server wants you to sign in again"
+                   : why == 5 ? "the server did not accept the invite code"
                    : why == 1 ? "no fight is waiting with that code"
                    : why == 2 ? "the host plays another version of the game"
                    : why == 3 ? "the server is full"
@@ -1234,12 +1319,23 @@ bool OnlineTick(std::chrono::steady_clock::time_point now) {
     switch (online.stage) {
     case Online::kInfo:
         if (since(online.began) > 6000) {
-            OnlineFail("the server did not answer");
+            OnlineFail("the server did not answer. It may be down, or run an older version of the server");
         } else if (since(online.last) >= 500) {
             online.last = now;
             std::vector<uint8_t> b;
             Put32(b, online.nonce);
-            ServerSend(1, b);
+            ServerSend(9, b);  // INFO3
+        }
+        break;
+    case Online::kAsk:
+        if (since(online.began) > 20000) {  // (an email can take the server a few seconds to send)
+            OnlineFail("the server did not answer");
+        } else if (since(online.last) >= 1000) {
+            online.last = now;
+            std::vector<uint8_t> b;
+            Put32(b, online.nonce);
+            b.insert(b.end(), online.ask_fields.begin(), online.ask_fields.end());
+            ServerSend(online.ask_type, b);  // the same request id each time: the server answers it once
         }
         break;
     case Online::kHost:
@@ -1299,8 +1395,40 @@ void OnlineLinked(const sockaddr_in& path) {
 }
 }  // namespace
 
-bool OnlineInfo(const std::string& server, const std::string& invite) {  // role 3: asking
-    return OnlineStart(server, invite, Online::kInfo, 3);
+// role 3: asking. key: the server's key as saved with it (hex), empty the first time; OnlineServerKey: as it came
+bool OnlineInfo(const std::string& server, const std::string& key) {
+    if (!OnlineStart(server, "", Online::kInfo, 3)) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    online.pinned = key;
+    return true;
+}
+std::string OnlineServerKey() {
+    std::lock_guard<std::mutex> hold(online_lock);
+    return sealing.ready ? Hex(sealing.server_pub, 32) : std::string();
+}
+// an account request to the server last asked (OnlineInfo first): type and fields (strings: u8 length + UTF-8)
+bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields) {
+    if (!OnlineStart(server, "", Online::kAsk, 3)) return false;
+    std::lock_guard<std::mutex> hold(online_lock);
+    if (!sealing.ready) {
+        OnlineFail("lost the server's key: try again");
+        return true;
+    }
+    online.ask_type = type, online.ask_fields = fields;
+    return true;
+}
+// 0 waiting, 1 answered (answer: the status byte and the rest), -1 failed (why)
+int OnlineAnswer(std::vector<uint8_t>& answer, std::string& why) {
+    std::lock_guard<std::mutex> hold(online_lock);
+    why = online.error;
+    if (online.stage == Online::kFailed) return -1;
+    if (!online.answered) return 0;
+    answer = online.answer;
+    return 1;
+}
+std::string OnlinePeerNick() {
+    std::lock_guard<std::mutex> hold(online_lock);
+    return online.peer_nick;
 }
 bool OnlineHost(const std::string& server, const std::string& invite) { return OnlineStart(server, invite, Online::kHost, 1); }
 bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code) {
@@ -1462,7 +1590,15 @@ void LanEnter(X86Context& ctx) {
     LOGR("net: LAN: close -> %X", closed);
     fn2::LanMenuLinked();
     LOGR("net: LAN: the popup closed, to controller select (epoch %u frame %u)", g.epoch, g.frame);
-    Speak(g.side == 0 ? "A player joined. You are player one." : "Joined the fight. You are player two.");
+    std::string nick;
+    {
+        std::lock_guard<std::mutex> hold(online_lock);
+        nick = online.peer_nick;  // protocol 3: the other player's nickname
+    }
+    if (!nick.empty())
+        Speak((g.side == 0 ? nick + " joined. You are player one." : "Joined " + nick + "'s fight. You are player two.").c_str());
+    else
+        Speak(g.side == 0 ? "A player joined. You are player one." : "Joined the fight. You are player two.");
 }
 
 // each menu frame while hosting or looking, before a session
