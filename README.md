@@ -10,8 +10,7 @@
 
 <p align="center">
   <a href="#getting-started"><b>Getting started</b></a> &nbsp;·&nbsp;
-  <a href="#building"><b>Building</b></a> &nbsp;·&nbsp;
-  <a href="https://discord.gg/PQjkKsdtc"><b>Discord</b></a>
+  <a href="#building"><b>Building</b></a>
 </p>
 
 <p align="center">
@@ -47,7 +46,6 @@ reader; see [What this fork adds](#what-this-fork-adds).
 - [FAQ](#faq)
 - [Known issues](#known-issues)
 - [Roadmap](#roadmap)
-- [Community and support](#community-and-support)
 - [Building](#building)
 - [Accessibility: the built-in screen reader](#accessibility-the-built-in-screen-reader)
 - [Credits and legal](#credits-and-legal)
@@ -383,7 +381,7 @@ with vertical sync off or a fast screen. With a cap of 60 there is little room f
 <summary><b>Something is wrong. What should I send?</b></summary>
 <br>
 The first lines of the log in <code>logs\</code> beside the game list your settings and GPU. Please include that file
-when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord server</a>.
+when you report a problem.
 </details>
 
 ## Known issues
@@ -402,12 +400,6 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 - **The boxers' limbs smooth too** with smooth motion, on every graphics card.
 - **Online play:** the server software and a guide to setting one up.
 - **The Mac build** notarized, so it opens with a plain double click.
-
-## Community and support
-<sup>[(Back to top)](#table-of-contents)</sup>
-
-Join the [Discord server](https://discord.gg/PQjkKsdtc) for help getting the game running, to report problems, and
-to talk about the port with other players.
 
 ## Building
 <sup>[(Back to top)](#table-of-contents)</sup>
