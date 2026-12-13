@@ -24,7 +24,7 @@ a new renderer, sound and input underneath: true widescreen up to 21:9 and beyon
 sharper graphics, modern pads, and the PC settings a key away.
 
 This is a fork of [hk21x's port](https://github.com/hk21x/fightnight2-recomp), which made all of that. The fork adds
-playing against a friend over a LAN (online play is coming soon), full keyboard and mouse play, a Mac build and a built-in screen
+playing against a friend over a LAN or online, full keyboard and mouse play, a Mac build and a built-in screen
 reader; see [What this fork adds](#what-this-fork-adds).
 
 > [!NOTE]
@@ -41,7 +41,7 @@ reader; see [What this fork adds](#what-this-fork-adds).
 - [Achievements](#achievements)
 - [Graphics settings](#graphics-settings)
 - [Controls](#controls)
-- [Playing against a friend over a LAN](#playing-against-a-friend-over-a-lan)
+- [Playing against a friend: LAN and online](#playing-against-a-friend-lan-and-online)
 - [Requirements](#requirements)
 - [Getting started](#getting-started)
 - [FAQ](#faq)
@@ -55,9 +55,9 @@ reader; see [What this fork adds](#what-this-fork-adds).
 ## What this fork adds
 <sup>[(Back to top)](#table-of-contents)</sup>
 
-- **Two players over a network:** LAN PLAY (host or join on the same network, or over Tailscale and similar). The
-  two games run the fight in step, as the US release's online fights did. Online play through a server is coming
-  soon. See [Playing against a friend](#playing-against-a-friend-over-a-lan).
+- **Two players over a network:** LAN PLAY (host or join on the same network, or over Tailscale and similar) and
+  ONLINE (through a server, with invite and lobby codes). The two games run the fight in step, as the US release's
+  online fights did. See [Playing against a friend](#playing-against-a-friend-lan-and-online).
 - **Keyboard and mouse for the whole game:** a key for every punch (they follow your controller configuration),
   haymakers on Space, blocks aimed with the number pad or the arrows, two ways of punching with the mouse (one made
   for trackpads), clicking through the menus, and typing names straight into the on-screen keyboard. See
@@ -68,7 +68,7 @@ reader; see [What this fork adds](#what-this-fork-adds).
   [Accessibility](#accessibility-the-built-in-screen-reader).
 - **Smaller fixes:** saves take well under half the time they did and a one-second freeze at each save is gone; the
   boot is about twice as fast; EA Extras' tutorial movies play instead of closing at once; Quit Game is back on the
-  title menu (the sixth row is LAN PLAY / QUIT); the save messages say "Please don't turn off your device."
+  title menu (the sixth row is ONLINE / LAN / QUIT); the save messages say "Please don't turn off your device."
 
 ## Xbox vs. PC
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -99,7 +99,7 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl or the right mouse button blocks. WASD moves, Shift leans. |
 | **Mouse in the menus** | Click to choose, right click goes back, the wheel moves the selection. |
 | **Typing** | Names go straight into the on-screen keyboard from the PC keyboard: Enter is done, Escape cancels. |
-| **LAN play** | Host or join a fight against a friend from the title menu. |
+| **LAN and online play** | Host or join a fight against a friend from the title menu. |
 | **Controllers** | Xbox, PlayStation and Switch pads with hot plugging and rumble. **Modern button pictures** show today's Xbox pad: LB and RB for White and Black, LT and RT, View and Menu. |
 | **Quality of life** | Skip the intro movies, Quit Game on the title menu, hide the HUD (F9), F12 screenshots at full resolution, Alt+Enter for full screen, English, German or French, an optional boot splash (`splash.png` beside the game). |
 
@@ -287,17 +287,23 @@ menus.
 
 Keys and buttons can be changed in the settings window's **Controls** page.
 
-## Playing against a friend over a LAN
+## Playing against a friend: LAN and online
 <sup>[(Back to top)](#table-of-contents)</sup>
 
 Both players need the same version of the game. The two copies play one fight in step, as if two controllers were
 plugged into one console: the host is player 1 (blue corner), the other player is player 2 (red).
 
-- Title menu, sixth row (**LAN PLAY / QUIT**), **LAN PLAY**. The host chooses **HOST** and sets the fight's rules on
-  the rules screen; the other player chooses **JOIN**, which finds the host on the same network.
-- For a network the search does not reach (Tailscale, ZeroTier, another subnet), put the host's address or name in a
-  file `lan-join.txt` beside the game on the joining PC. The game uses UDP port 41950.
-- **Online play** through a server, with invite and lobby codes, is coming soon.
+- **LAN:** title menu, sixth row (**ONLINE / LAN / QUIT**), **LAN PLAY**. The host chooses **HOST** and sets the
+  fight's rules on the rules screen; the other player chooses **JOIN**, which finds the host on the same network. For
+  a network the search does not reach (Tailscale, ZeroTier, another subnet), put the host's address or name in a file
+  `lan-join.txt` beside the game on the joining PC. The game uses UDP port 41950.
+- **Online:** **ONLINE** connects through a server someone runs. Add a server by its address (typed on the keyboard,
+  or picked letter by letter with the d-pad) and, if it asks for one, the invite code its owner gave you. Then one
+  player chooses **HOST**, sets the rules and gets a four-letter code; the other chooses **JOIN** and types that code.
+  The games connect directly when they can, and through the server when they cannot. Saved servers are kept in
+  `servers.txt` beside the game (address, name and invite code, one a line; delete a line to forget a server).
+- The server software and a guide to setting one up come later. LAN play, and LAN play over Tailscale, need no
+  server.
 
 ## Requirements
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -386,7 +392,7 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 - **Smooth motion:** the boxers' limbs move at the game's 50 a second while the camera and the ring are smooth.
 - **My Gym:** the drills' instruction pop-ups stay at 16:9 in the middle of a wide screen.
 - **Not yet covered by testing:** NVIDIA graphics cards.
-- **LAN play** is new: a fight over a slow or lossy network runs with more input delay, and the fights
+- **LAN and online play** are new: a fight over a slow or lossy network runs with more input delay, and the fights
   have not yet been tested between many different networks. Report what you see.
 - **The Mac build** is newer and less tested than the Windows one.
 
@@ -394,7 +400,7 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 <sup>[(Back to top)](#table-of-contents)</sup>
 
 - **The boxers' limbs smooth too** with smooth motion, on every graphics card.
-- **Online play** through a server, and the server software with a guide to running one.
+- **Online play:** the server software and a guide to setting one up.
 - **The next update:** the mouse pointer in the menus, the held block, H for Help, menu-only keys, and typing fixes.
 - **The Mac build** packaged as an app.
 
@@ -437,7 +443,7 @@ What it reads:
   EA Trax, help screens, and the judges' scores after a fight.
 - The on-screen keyboard: the key you move to, and each letter typed or deleted.
 - My Gym's heavy bag and combo dummy with tones (high for the head, low for the body), and the cutman between rounds.
-- LAN popups, and the PC settings window (F1).
+- LAN and online popups, and the PC settings window (F1).
 
 **Keys:** Ctrl+Shift+R says the last announcement again. Ctrl+Shift+M writes a numbered marker in
 `logs\fn2-access.log`, which helps when reporting something that was not read right.
