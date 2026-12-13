@@ -22,6 +22,21 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - The block holds the mouse's guard; out of a fight only the menus' keys act
+- Owner's report: blocking with Ctrl and the trackpad pushed up dropped after a moment; F, G and the other fight keys
+  did things in the menus.
+- Block (punch_input.cpp): while a block key is held (either Ctrl, or on CONFIG 1-4 a key or mouse button bound to RT,
+  the right button by default) the mouse's stick stays where it was put: position mode no longer springs back, speed
+  mode keeps its last push. The arrows aim the block as the number pad does (up the head, down the body, diagonals
+  the parries), the d-pad let go meanwhile, for laptops without a number pad.
+- Menus: out of a fight (InFight) a control held only by fight keys is let go (MenuKeysOnly): Enter, Backspace, the
+  arrows, Escape, Tab, the mouse buttons, T and C (X and Y: Help) still act, a controller's own buttons are untouched;
+  the punch keys, Space and the Ctrls only act in a fight.
+- Evidence: blockhold.txt (CONFIG 1): position and speed mode, the stick up then Right Ctrl held 3 s: the game's
+  actions keep the stick up for exactly the 3 s (springing back after 70 ms before). Real key presses at the main menu
+  (keybd_event): F, U, S, G, E do nothing; Down, Up, Enter, Backspace move, open and go back; C opens Help. mouse.txt
+  fight: punches as before. Saves compared after: unchanged.
+
 ### 2026-12-13 - Typing: a refused name's popup answers Enter; Load Profile and Profile manager read names
 - Owner's report: in Create Champ, typing a name and pressing Enter played the confirm sound but never got back to the
   info screen; Load Profile did not read the profiles' names.
