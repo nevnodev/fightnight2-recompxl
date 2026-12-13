@@ -311,8 +311,8 @@ plugged into one console: the host is player 1 (blue corner), the other player i
   `8edb378c6f3d9f984751c0a58060485bda189c76`. An `.iso` image of your disc, or a folder with its files.
 - **Windows 10 or 11, 64 bit**, and a graphics card with Direct3D 12 (Direct3D 11 also works).
 - **Or a Mac:** Apple Silicon, or Intel (built but not yet tested), with Xcode's Command Line Tools installed
-  (`xcode-select --install`): the app compiles the game's code from your disc at the first start, in about 23 s on
-  an M1 Max.
+  (`xcode-select --install`): the app compiles the game's code from your disc at the first start, in a minute or two
+  (about 23 s on an M1 Max).
 - **Tested on AMD and Intel Arc graphics:** an AMD Radeon RX 7900 XT and an Intel Arc A750. NVIDIA cards are expected
   to work, as nothing here is specific to a vendor, but have not been tested yet: please report how yours runs.
 - **Minimum spec:** any 64 bit processor from the last ten years and a Direct3D 12 graphics card run the game at its
@@ -346,10 +346,12 @@ Files, all under the `FightNight2` folder beside the launcher:
 
 To remove everything, delete the launcher and its `FightNight2` folder (keep `play\hdd` if you want your saves).
 
-**On a Mac:** download the `FightNight2.app` zip from the release and unzip it. The app is not notarized, so open it
-the first time with right click (or Control-click) > **Open**, then **Open** again. The first start builds the game's code from
-your disc (Xcode's Command Line Tools are needed), and later starts go straight
-to the game. The app holds the runtime only, never the game's code.
+**On a Mac:** download the `FightNight2.app` zip from the release and unzip it. Beside the app, make a folder named
+`assets` and put your disc's `.iso` (or the disc's files) in it; the game looks for `assets` in the folder holding
+the app and up to five folders above. The app is not notarized, so open it the first time with right click (or
+Control-click) > **Open**, then **Open** again. The first start checks the disc and builds the game's code from it, in
+a minute or two; it needs Apple's Command Line Tools, which macOS offers to install if they are missing. Later starts
+go straight to the game. The app holds the runtime only, never the game's code.
 
 ## FAQ
 <sup>[(Back to top)](#table-of-contents)</sup>
