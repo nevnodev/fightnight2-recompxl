@@ -15,7 +15,7 @@ start, kept in the state folder); its public key comes in INFO3_R and the game k
 game run makes its own key pair; the two make a shared key (X25519, then keyed BLAKE2b-256 of b"FN2S key" + client
 public + server public) and every message is sealed with ChaCha20-Poly1305 (12-byte random nonce):
   9    INFO3     c->s  nonce u32, zeros up to 96 bytes in all (so the answer is never bigger than the question)
-  10   INFO3_R   s->c  nonce u32, protocol u16, players u16, lobbies u16, flags u8 (1 accounts), server public (32),
+  10   INFO3_R   s->c  nonce u32, protocol u16, players u16, lobbies u16, flags u8 (1 accounts, 2 emails FN codes), server public (32),
                        name_len u8, name
   0x20 SEALED    c->s  client public (32), nonce (12), sealed message, tag (16); additional data: the first 5 bytes
   0x21 SEALED    s->c  nonce (12), sealed message, tag (16); additional data: the first 5 bytes
@@ -30,7 +30,7 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x1A PLAYERS_ASK  first u16 (admins)          -> 0x1B PLAYERS  status u8, total u16, first u16, count u8, then each:
                                                      account u32, role u8, flags u8 (1 banned, 2 online), nickname
   0x1C ADMIN_ACT    account u32, action u8 (1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player;
-                    4 and 5 the owner's only), reason -> 0x13 RESULT
+                    4 and 5 the owner's only, 6 a new FN code shown to the admin), reason -> 0x13 RESULT (+ the code, for 6)
   0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged) -> 0x13 RESULT
   WELCOME ends with the server's welcome message (a string), when it has one.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
@@ -387,7 +387,8 @@ class Server(asyncio.DatagramProtocol):
             return
         (nonce,) = struct.unpack_from("<I", data, 5)
         players = len(self.by_host) + 2 * len(self.sessions)
-        self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies), 1) + self.pub
+        self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies),
+                                             1 | (2 if self.accounts and self.accounts.mailer.kind == "smtp" else 0)) + self.pub
                   + bytes([len(self.name)]) + self.name, addr)
 
     def on_sealed(self, data, addr):
@@ -498,14 +499,14 @@ class Server(asyncio.DatagramProtocol):
             elif kind == ADMIN_ACT:
                 target, action = struct.unpack_from("<IB", body)
                 reason, _ = get_str(body, 5) if len(body) > 5 else ("", 0)
-                status, wait = await run(a.act, gkey.account, gkey.role, target, action, reason)
+                status, wait, shown = await run(a.act, gkey.account, gkey.role, target, action, reason)
                 if status == acc.OK and action == 1:  # banned: off the server now
                     for g in self.gkeys.values():
                         if g.account == target:
                             g.account = None
                     for lobby in [l for l in self.lobbies.values() if l.gkey and l.gkey.account is None]:
                         self.drop_lobby(lobby)
-                answer = struct.pack("<BIBI", RESULT, rid, status, wait)
+                answer = struct.pack("<BIBI", RESULT, rid, status, wait) + (put_str(shown, 20) if shown else b"")
             elif kind == SET_SERVER:
                 name, at = get_str(body, 0)
                 welcome, _ = get_str(body, at)

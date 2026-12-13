@@ -347,6 +347,8 @@ uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path);  // lan_r
 namespace net {
 bool OnlineInfo(const std::string& server, const std::string& key);
 std::string OnlineServerKey();
+int OnlineFlags();
+bool CopyText(const std::string& text);
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
 int OnlineAnswer(std::vector<uint8_t>& answer, std::string& why);
 bool OnlineHost(const std::string& server, const std::string& rules);
@@ -554,13 +556,24 @@ std::vector<std::pair<int, std::string>> PlayerActions() {
     if (g_player >= g_players.size()) return out;
     const Player& p = g_players[g_player];
     out.push_back({p.flags & 1 ? 2 : 1, p.flags & 1 ? "UNBAN " + p.nick + "?" : "BAN " + p.nick + " FROM THE SERVER?"});
-    out.push_back({3, "EMAIL " + p.nick + " A NEW FN CODE? THEIR OLD ONE STOPS WORKING."});
+    out.push_back({6, "MAKE " + p.nick + " A NEW FN CODE AND SHOW IT HERE, COPIED, FOR YOU TO SEND THEM? THEIR OLD ONE STOPS WORKING."});
+    if (net::OnlineFlags() & 2) out.push_back({3, "EMAIL " + p.nick + " A NEW FN CODE? THEIR OLD ONE STOPS WORKING."});
     if (g_role == 2) out.push_back({p.role == 1 ? 5 : 4, p.role == 1 ? "MAKE " + p.nick + " A PLAYER AGAIN (NO LONGER AN ADMIN)?"
                                                                      : "MAKE " + p.nick + " AN ADMIN?"});
     out.push_back({0, "BACK TO THE LIST OF PLAYERS?"});
     return out;
 }
 const char* RoleName(int role) { return role == 2 ? "OWNER" : role == 1 ? "ADMIN" : "PLAYER"; }
+std::string Spelled(const std::string& s);
+// the FN code an admin had made for a player (in RESULT after status and wait): said, shown, and copied
+std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
+    if (a.size() < 6 || a.size() < size_t(6 + a[5])) return "THE SERVER DID NOT SEND THE CODE.";
+    const std::string code((const char*)a.data() + 6, a[5]);
+    const bool copied = net::CopyText(code);
+    return nick + "'S NEW FN CODE IS " + code + ", SPELLED " + Spelled(code) + ". " +
+           (copied ? "IT'S COPIED: PASTE IT INTO A MESSAGE TO THEM." : "WRITE IT DOWN FOR THEM.") +
+           " THEY SIGN IN WITH THEIR EMAIL AND THIS CODE.";
+}
 Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
     const auto dev = DeviceId();
@@ -604,9 +617,12 @@ Pop Answered(const std::vector<uint8_t>& a) {
         if (st == kOk || st == kEmailTaken) {
             g_fn_note = st == kOk ? "WELCOME, " + g_nick + ". " : "";
             g_entry.clear();
-            return Say(st == kOk ? "YOUR FN CODE IS ON ITS WAY TO " + g_email + ". CHECK YOUR INBOX (AND THE SPAM FOLDER), "
-                                   "AND KEEP THAT EMAIL: YOU NEED THE CODE ON A NEW DEVICE."
-                                 : "THAT EMAIL IS ALREADY REGISTERED. TYPE ITS FN CODE.",
+            return Say(st != kOk ? "THAT EMAIL IS ALREADY REGISTERED. TYPE ITS FN CODE."
+                       : net::OnlineFlags() & 2
+                           ? "YOUR FN CODE IS ON ITS WAY TO " + g_email + ". CHECK YOUR INBOX (AND THE SPAM FOLDER), "
+                             "AND KEEP THAT EMAIL: YOU NEED THE CODE ON A NEW DEVICE."
+                           : "YOU'RE REGISTERED. THIS SERVER DOESN'T EMAIL CODES YET, SO ASK ITS OWNER FOR YOUR FN CODE, "
+                             "THEN TYPE IT HERE. KEEP IT: YOU NEED IT ON A NEW DEVICE.",
                        Pop::EnterFn);
         }
         if (st == kNickTaken) return Say("THE NICKNAME " + g_nick + " IS TAKEN. PICK ANOTHER.", Pop::EnterNick);
@@ -646,6 +662,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             done_text = done == 1   ? p.nick + " IS BANNED."
                         : done == 2 ? p.nick + " IS NO LONGER BANNED."
                         : done == 3 ? "A NEW FN CODE IS ON ITS WAY TO " + p.nick + "."
+                        : done == 6 ? ShownCode(p.nick, a)
                         : done == 4 ? p.nick + " IS NOW AN ADMIN."
                                     : p.nick + " IS NOW A PLAYER.";
             if (done == 1) p.flags |= 1;
@@ -906,14 +923,14 @@ void LanButton(int button) {
         } else if (button == 0 && g_entry.empty()) {
             g_next = Pop::LostCode;
         } else if (button == 0) {
-            Speak("An FN code has eight letters and numbers. Leave it empty to get a new one by email.");
+            Speak("An FN code has eight letters and numbers. Leave it empty if you lost it.");
             g_next = Pop::EnterFn;
         } else {
             g_next = Pop::Servers;
         }
         break;
     case Pop::LostCode:
-        if (button == 0) {
+        if (button == 0 && net::OnlineFlags() & 2) {
             std::vector<uint8_t> f;
             PutStr(f, g_email);
             g_next = StartAsk(Ask::NewCode, 0x14, f);
@@ -1119,8 +1136,13 @@ bool LanPopup() {
         break;
     case Pop::LostCode:
         title = "FN CODE";
-        text = "SEND A NEW FN CODE TO " + g_email + "? YOUR OLD CODE WILL STOP WORKING.";
-        b0 = "SEND", b1 = "BACK";
+        if (net::OnlineFlags() & 2) {
+            text = "SEND A NEW FN CODE TO " + g_email + "? YOUR OLD CODE WILL STOP WORKING.";
+            b0 = "SEND", b1 = "BACK";
+        } else {
+            text = "THIS SERVER DOESN'T EMAIL CODES YET. ASK ITS OWNER FOR A NEW FN CODE.";
+            b0 = "BACK", b1 = "BACK";
+        }
         break;
     case Pop::JoinOrAdmin:
         title = "ONLINE", text = "JOIN A FIGHT, OR OPEN THE ADMIN MENU?", b0 = "JOIN", b1 = "ADMIN";

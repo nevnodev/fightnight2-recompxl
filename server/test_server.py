@@ -177,6 +177,9 @@ def main():
         assert st[5] == acc.NOT_ALLOWED, st
         st = g5.ask(0x1C, struct.pack("<IB", players["Sam"][0], 2) + s8(""), 0x13)  # unban
         assert st[5] == acc.OK, st
+        st = g5.ask(0x1C, struct.pack("<IB", players["Sam"][0], 6) + s8(""), 0x13)  # a new code, shown
+        assert st[5] == acc.OK and st[10] == 9, st
+        sam_code = st[11:20].decode()
         st = g4.ask(0x15, s8("sam@example.com") + s8(sam_code) + g4.device, 0x16)
         assert st[5] == acc.OK, st
         st = g5.ask(0x1D, s8("Nev's Ring") + s8("Welcome to the ring!"), 0x13)

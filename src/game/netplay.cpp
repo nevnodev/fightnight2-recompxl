@@ -1111,7 +1111,7 @@ struct Online {
     std::string pinned;        // the server's key as saved (hex; empty: none yet)
     std::string peer_nick;     // protocol 3: the other player's nickname
     std::string rules;         // protocol 3: the host's rules, for the server's join list
-    int flags = 0;             // INFO3_R's flags (1: accounts)
+    int flags = 0;             // INFO3_R's flags (1: accounts, 2: the server emails FN codes)
     uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
     std::vector<uint8_t> ask_fields, answer;
     bool answered = false;
@@ -1410,6 +1410,31 @@ bool OnlineInfo(const std::string& server, const std::string& key) {
     std::lock_guard<std::mutex> hold(online_lock);
     online.pinned = key;
     return true;
+}
+int OnlineFlags() {
+    std::lock_guard<std::mutex> hold(online_lock);
+    return online.flags;
+}
+// text onto the clipboard (an FN code an admin passes on); false where there is no clipboard to use
+bool CopyText(const std::string& text) {
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (n <= 0 || !OpenClipboard(nullptr)) return false;
+    EmptyClipboard();
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, size_t(n) * sizeof(wchar_t));
+    bool ok = false;
+    if (mem) {
+        MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, (wchar_t*)GlobalLock(mem), n);
+        GlobalUnlock(mem);
+        ok = SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+        if (!ok) GlobalFree(mem);
+    }
+    CloseClipboard();
+    return ok;
+#else
+    (void)text;
+    return false;
+#endif
 }
 std::string OnlineServerKey() {
     std::lock_guard<std::mutex> hold(online_lock);
