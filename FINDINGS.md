@@ -96,3 +96,21 @@ game's own code and data, with its addresses).
   and space, 7 characters). main's gEH.submitKeyEvent passes only (code, id), so letters could never arrive that way.
   Natives return LoadVars-style replies: FE_GetAutoSaveFlag (0x9FC80) names its value "iFlag" (0x2EBF2C) through
   0xDD0E0 (thiscall: reply, name, pointer to the value).
+
+## Mouse in the menus (2026-12-12, mouse-hover)
+- **[game]** APT keeps Flash's mouse (the PC build's): pointer at player+0x1274/+0x1278 (player [0x394CD0]; _xmouse
+  member 0x15, _ymouse 0x16), mouse words in the input queue 0x1BA6B0 (thiscall on the player; type 0 = x<<17 | y<<2;
+  key code 0 = the button, kind 0 down, 1 up, handled by 0x1D4040), roll overs from 0x1D39B0, all behind flags
+  0x394D14/15 (settings bytes +0x4C/+0x4D, set up by 0x19FF00) that this build leaves off. Turned on it stalls in
+  0x1BE450 (a 64-slot clip list, full, loops for ever), and stdMenu rows' onRollOver does nothing unless
+  _parent.m_bExpandDown, so it stays off; menu_hover.cpp asks hitTest instead.
+- **[game]** MovieClip.hitTest is 0x1C77F0 (`this` its first stack word on entry); 0x1C6AB0 gives the bounds with the
+  clip's own matrix only, so hitTest(x, y) takes the point in the parent's space. Display object: +0x04 type (& 0x3F,
+  clips 0x0C-0x13), +0x10 matrix (a b c d tx ty floats, pixels), +0x48 display data whose float +0x2C is _visible
+  (getter 0x1CA0CE; none is shown), +0x4C parent, +0x50 instance (+0x24: the display list, children linked by +0x58).
+  Movie clip members by id (0x1DAED0, cases 0x1CB2CC/0x1CB204) follow Flash's property order + 1 (_visible 8).
+- **[game]** 0x19EDF0 (cdecl: name, result buffer, path, count, string arguments) calls ActionScript by name and
+  writes the result as text; paths resolve object variables too (_root.gFM, panel.m_localFM). cafeLib: gFM
+  getSelectedItem ("_level0.m_mainMenu.menuItem0"), selectItemByName; stdPopup keeps m_nSelectedButton itself (its
+  FM moved only by its UP/DOWN handler); CfeItemScroller (settings lists) keeps rows in m_localFM, getSelectedIndex,
+  getItemCount, m_refScrollbar.

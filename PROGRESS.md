@@ -11,7 +11,7 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Smoke: `scripts/smoke.sh` (scripts/pad/fight.txt) SMOKE OK
 - Keyboard and mouse (kbm-input): punch keys by controller config, mouse punching by speed or position, PC typing on
   the on-screen keyboard; number pad punches, Right Ctrl block, Space haymakers; haymakers and the
-  owner's comma key not confirmed
+  owner's comma key not confirmed; menus: a mouse pointer highlights the row under it (mouse-hover branch)
 - GitHub: hk21x/fightnight2-recomp (private), main pushed; SDK on fork branch fn2-hold-aspect f54de77 (fork main
   5af29c1 + FN2's runtime changes), to gate before fork main
 - Windows: 8303063 on GPU-VM (Arc, 1920x800, fps_cap 240): 40 minutes of every mode, smooth motion 170-210 fps in play;
@@ -21,6 +21,23 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   freed (1.07 GB after 40 min), the gym drills' instruction popups held at 16:9
 
 ## Log
+
+### 2026-12-12 - Mouse hover in the menus (mouse-hover)
+- Changed: src/game/menu_hover.cpp (new): out of a fight and out of LAN sessions the mouse moves a pointer (an arrow
+  drawn over the game, shown 4 s after it moves; raw counts like the punches, so the Mac's relative mouse works too).
+  The clip under it comes from APT's own MovieClip.hitTest, the stage point taken into each clip's parent space
+  through its ancestors' matrices, hidden clips skipped. Numbered menus (stdMenu) select the row by name with the
+  cursor click; popups (stdPopup) and scrolling lists (settings) are stepped by d-pad presses from controller 1's poll
+  (HoverPad, punch_input.cpp), so the game's own handlers keep their counts. A left click stays A (menu_mouse.cpp).
+  FN2_MENU_HOVER=0 turns it off. APT's own (switched-off) mouse was tried first: FINDINGS.
+- Evidence (scripted pointer sweeps, FN2_INPUT_TRACE): main menu, Game Modes, My Corner, Options and Profile Manager
+  rows highlight under the pointer, screenshots match; the reader says each row ("GAME MODES" ...). LAN PLAY / QUIT
+  popup: pointing at LAN PLAY moves its highlight there (screenshot), the menu behind stays put. Settings: the
+  highlight steps row by row to the pointer and back, read out ("ROUND LENGTH, 1 MINUTE"), not past the list's top or
+  bottom, nothing above the list. Point at GAME MODES + A opens Game Modes. A Play Now fight: no hover lines, mouse
+  punches as before.
+- Next: the owner tries it on his PC; screens with other layouts (Create Champ's editors, the corner select) are left
+  to the d-pad.
 
 ### 2026-12-12 - Haymakers wind up fully; comma by message; EA Extras' tutorial movies play
 - Haymakers: the stick recognizer (0x124BB) keeps a wind-up float at the input slot's +0x6C, 0 to 1: how far the stick

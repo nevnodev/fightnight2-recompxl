@@ -634,12 +634,17 @@ void KeyTrace(const input::Pad& pad) {
     LOGR("kbm: keys [%s] pad LT %u stick %d %d", down.c_str(), lt, int(pad.lx), int(pad.ly));
 }
 
+bool HoverMove(float cx, float cy);  // src/game/menu_hover.cpp
+void HoverPad(input::Pad& pad);
+
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
     KeyTrace(pad);
     float cx = 0, cy = 0, dt = 0.016f;
-    const bool have = MouseCounts(cx, cy, dt);
+    bool have = MouseCounts(cx, cy, dt);
     if (ScriptOn()) pad.connected = true;
+    if (have && HoverMove(cx, cy)) have = false, cx = cy = 0;  // out of a fight: the menus' pointer (menu_hover.cpp)
+    HoverPad(pad);
     if (mouse_punch == 1) PositionStick(pad, have, cx, cy, dt);
     else SpeedStick(pad, have, cx, cy, dt);
     PunchKeys(pad);
