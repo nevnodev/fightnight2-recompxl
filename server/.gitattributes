@@ -1,0 +1,2 @@
+# the server runs on Linux: its files keep LF line endings in every checkout
+* text eol=lf
