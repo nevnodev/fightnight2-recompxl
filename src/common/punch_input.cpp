@@ -55,6 +55,7 @@ bool KeyboardTypingOpen();          // src/game/typing.cpp: the on-screen keyboa
 void TypingInject(uint8_t c);       // src/game/typing.cpp: a character as if typed (the script's "type")
 int ControllerConfig(int port);     // src/game/controls.cpp: CONFIG 1-6 as 0-5, -1 unknown
 bool InFight();                     // src/game/ultrawide.cpp: a fight, not the front end's menus
+constexpr uint16_t kMenuHelpKey = 'H';  // Y out of a fight (Help); buttons.cpp draws it on the menus' Y
 void SetControllerConfig(int port, int config);  // src/game/controls.cpp: tests only
 uint32_t FightInputSteps();         // src/game/controls.cpp: the fight's input steps so far
 
@@ -620,14 +621,15 @@ bool BlockHeld(int config) {
 }
 
 // Out of a fight only the menus' keys play controller 1: Enter and Backspace (A and B), the arrows, Escape and Tab,
-// the mouse's buttons, and T and C (X and Y, which some screens use). The fight's keys (F G, E R, Z V, P, W A S D,
-// Shift) are let go there, as the punch keys are (PunchKeys); a controller's own buttons are left alone.
+// the mouse's buttons, T (X, which some screens use) and H, the menus' Help key (Y; C, Y in a fight, is the clinch).
+// The fight's keys (F G, E R, C, Z V, P, W A S D, Shift) are let go there, as the punch keys are (PunchKeys); a
+// controller's own buttons are left alone.
 bool MenuKey(uint16_t k) {
     switch (k) {
         case 0x01: case 0x02: case 0x04:              // the mouse's buttons
         case 0x08: case 0x09: case 0x0D: case 0x1B:   // Backspace, Tab, Enter, Escape
         case 0x25: case 0x26: case 0x27: case 0x28:   // the arrows
-        case 'T': case 'C':
+        case 'T':
             return true;
         default:
             return false;
@@ -653,6 +655,7 @@ void MenuKeysOnly(input::Pad& pad) {
         else if (c == input::kRSLeft || c == input::kRSRight) pad.rx = 0;
         else pad.ry = 0;
     }
+    if (GetAsyncKeyState(kMenuHelpKey) & 0x8000) pad.analog[input::kY - input::kA] = 255;
 }
 }  // namespace
 

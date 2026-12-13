@@ -22,6 +22,13 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - H is the menus' Help key
+- Owner's choice: H for Help (Y) in the menus instead of C. Out of a fight H presses Y and C does nothing; in a fight
+  C is still the clinch (Y). The keyboard's button pictures in the menus show H on Y's prompts (buttons.cpp: Look
+  carries menus, so they are redrawn on entering and leaving a fight); the fight's controls picture keeps C.
+- Evidence: real key presses at the main menu with FN2_KEY_PICTURES=1: C nothing, H "HELP. SELECT/CONTINUE...";
+  the prompt bar reads ENTER SELECT, H HELP. Saves unchanged.
+
 ### 2026-12-13 - The block holds the mouse's guard; out of a fight only the menus' keys act
 - Owner's report: blocking with Ctrl and the trackpad pushed up dropped after a moment; F, G and the other fight keys
   did things in the menus.

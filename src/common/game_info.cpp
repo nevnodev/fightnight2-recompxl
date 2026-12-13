@@ -92,7 +92,7 @@ std::array<uint16_t, 2> Keys(int c) {
         case kA: return {kEnter, 'F'};           // signature punch; Enter selects in the menus
         case kB: return {kBackspace, 'G'};       // illegal blow; Backspace goes back in the menus
         case kX: return {'T', 0};                // taunt
-        case kY: return {'C', 0};                // clinch; help in the menus
+        case kY: return {'C', 0};                // clinch (H is help in the menus: punch_input.cpp)
         case kWhite: return {'E', 0};            // signature punch (LB)
         case kBlack: return {'R', 0};            // illegal blow (RB)
         case kLThumb: return {'Z', 0};

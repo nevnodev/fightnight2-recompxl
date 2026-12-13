@@ -38,6 +38,8 @@ namespace fn2 {
 void UltrawideTick();      // src/game/ultrawide.cpp
 void AchievementsTick();   // src/game/achievements.cpp
 bool modern_buttons = true;  // the setting (src/common/game_info.cpp)
+bool InFight();              // src/game/ultrawide.cpp
+constexpr uint16_t kMenuHelpKey = 'H';  // the menus' Y (Help) on the keyboard (punch_input.cpp)
 
 namespace {
 std::mutex g_lock;
@@ -221,6 +223,7 @@ void KeyAt(Canvas& c, float cx, float cy, float h, uint16_t vk) {
 
 struct Look {
     bool modern = false, keys = false;
+    bool menus = false;  // out of a fight: Y is the menus' Help key
     std::array<std::array<uint16_t, 2>, input::kControls> bound{};
     bool operator==(const Look&) const = default;
 };
@@ -239,6 +242,7 @@ Look Current() {
         return l;
     }
     for (int c = 0; c < input::kControls; c++) l.bound[size_t(c)] = input::ControlKeys(c);
+    l.menus = !InFight();
     return l;
 }
 
@@ -293,7 +297,7 @@ void Prompt(Canvas& c, Kind kind, const Look& look) {
     if (look.keys) {
         int control = kind == Kind::kA ? input::kA : kind == Kind::kB ? input::kB : kind == Kind::kX ? input::kX
                     : kind == Kind::kY ? input::kY : input::kStart;
-        uint16_t vk = KeyOf(look, control);
+        uint16_t vk = control == input::kY && look.menus ? kMenuHelpKey : KeyOf(look, control);
         // no wider than the disc it stands for (a menu's text starts just past it)
         float w = KeyLabel(vk).size() > 1 ? 27 : 23;
         KeyCap(c, Around(kCx, kCy, w, KeyLabel(vk).size() > 1 ? 18 : 22), vk);
