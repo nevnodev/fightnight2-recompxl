@@ -162,7 +162,7 @@ const PatchV kLanRules[] = {
 // constants (debug-trace texts pointed at the IDs $FN2M0..8; its title's at $FN2MT, swapped for our texts as they are
 // set: PopupTextSet); arr.length = Number(count); m_mainMenu.show(arr, title); every row's A goes to goOnline
 // (callGF("FEA_InitEasoApt"): LanButton(0), the row asked of gFM.getSelectedIndex()) and is enabled;
-// gFM.selectItem(m_mainMenu.menuItem0). initGUI() puts the title's own rows back. Strings passed in from outside
+// gFM.selectItem(m_mainMenu["menuitem" + row]): callGF2(count, the row to highlight). initGUI() puts the title's own rows back. Strings passed in from outside
 // (0x19EDF0's arguments) crash split and the menu's text lookups, so the rows are the movie's own constants.
 constexpr uint32_t kMenuRowItems[9] = {3, 21, 22, 105, 113, 126, 131, 148, 150};
 constexpr uint32_t kMenuTitleItem = 152;
@@ -174,7 +174,8 @@ const PatchV kTitleMenus[] = {
            0xa2, 0x0b, 0x59, 0x3c, 0xae, 0x0b, 0xb5, 0x09, 0x48, 0x12, 0x9d, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00,
            0xae, 0x89, 0xae, 0x2c, 0xaf, 0x57, 0xb5, 0x02, 0xae, 0x43, 0xa2, 0x54, 0xae, 0x0b, 0x47, 0x4e, 0xb2, 0x3a,
            0x59, 0xae, 0x43, 0xa2, 0x54, 0xae, 0x0b, 0x47, 0x4e, 0xb2, 0x55, 0xa2, 0x0b, 0xae, 0x0b, 0x50, 0x1d, 0x99,
-           0xca, 0xff, 0xff, 0xff, 0xae, 0x43, 0xaf, 0x58, 0x5a, 0xae, 0x2f, 0xb2, 0x63, 0x76, 0x3e},
+           0xca, 0xff, 0xff, 0xff, 0xae, 0x43, 0xa2, 0x54, 0xae, 0x11, 0x47, 0x4e, 0x5a, 0xae, 0x2f, 0xb2, 0x63, 0x76,
+           0x3e},
           224)},
 };
 
@@ -426,11 +427,23 @@ std::string g_new_name;          // the server's new name, while the owner types
 std::vector<Pop> g_trail;
 size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: the item it was on
 // real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
-enum class Act { Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back };
+enum class Act {
+    Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back,
+    UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo
+};
+struct Row {
+    std::string text;  // drawn (a tape holds about 20 letters)
+    Act act;
+    int arg = 0;       // the server, fight, player or action
+    std::string say;   // read when highlighted, if not the text
+};
 bool g_menu_shown = false;               // the title menu shows our rows
 Pop g_present = Pop::None;               // to show at the next tick (a real menu, or a popup after one)
 std::atomic<bool> g_pick{false};         // A on one of our rows: which one, asked at the next tick
-std::vector<std::pair<std::string, Act>> g_menu_rows;
+std::vector<Row> g_menu_rows;
+constexpr size_t kMenuMax = 6;           // the rows the title menu draws (its tapes)
+size_t g_servers_view = 0, g_fights_view = 0, g_players_view = 0;  // the first item a list's page shows
+std::map<Pop, int> g_menu_row;           // the row last picked on each menu: highlighted again on the way back
 std::string g_menu_title;
 std::chrono::steady_clock::time_point g_backed;  // when B last went back from the tick: the popup's own B after it is the same press
 std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
@@ -615,7 +628,10 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
            " THEY SIGN IN WITH THEIR EMAIL AND THIS CODE.";
 }
 // the screens shown as real menus
-bool IsReal(Pop p) { return p == Pop::Choice || p == Pop::Lan || p == Pop::Online || p == Pop::Admin; }
+bool IsReal(Pop p) {
+    return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::Admin ||
+           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct;
+}
 bool IsMenu(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
            p == Pop::PlayerAct || p == Pop::Fights;
@@ -663,6 +679,72 @@ std::string MenuRows(Pop p) {
               std::to_string(g_server_players) + (g_server_players == 1 ? " player" : " players") + " on it." +
               (g_welcome.empty() ? std::string() : " The server says: " + g_welcome);
         g_welcome.clear();
+    } else if (p == Pop::Servers) {
+        g_menu_title = "ONLINE";
+        LoadServers();
+        const size_t n = g_servers.size(), fit = n <= kMenuMax - 2 ? n : kMenuMax - 3;
+        if (g_servers_view >= n) g_servers_view = 0;
+        for (size_t i = g_servers_view; i < n && i < g_servers_view + fit; i++) {
+            const Server& sv = g_servers[i];
+            g_menu_rows.push_back({Upper(sv.name.empty() ? sv.address : sv.name), Act::UseServer, int(i),
+                                   sv.name.empty() ? sv.address : Upper(sv.name) + ", at " + sv.address});
+        }
+        if (fit < n) g_menu_rows.push_back({"MORE SERVERS", Act::MoreServers});
+        g_menu_rows.push_back({"ADD A SERVER", Act::AddServer, 0, "ADD A SERVER BY TYPING ITS ADDRESS"});
+        g_menu_rows.push_back({"BACK", Act::Back});
+        say = n == 0 ? "No servers saved yet." : n == 1 ? "1 server saved." : std::to_string(n) + " servers saved.";
+        if (fit < n) say += " Servers " + std::to_string(g_servers_view + 1) + " to " +
+                            std::to_string(std::min(n, g_servers_view + fit)) + ".";
+    } else if (p == Pop::Fights) {
+        g_menu_title = "JOIN A FIGHT";
+        const size_t n = g_fights.size(), fit = kMenuMax - 2;
+        if (g_fights_view >= n) g_fights_view = 0;
+        for (size_t i = g_fights_view; i < n && i < g_fights_view + fit; i++) {
+            const Fight& f = g_fights[i];
+            g_menu_rows.push_back({Upper(f.nick), Act::Fight, int(i),
+                                   Upper(f.nick) + (f.rules.empty() ? std::string() : ": " + f.rules)});
+        }
+        const bool more = g_fights_view + fit < n || g_fights_first + int(n) < g_fights_total;
+        g_menu_rows.push_back({more ? "MORE FIGHTS" : "LOOK AGAIN", Act::MoreFights});
+        g_menu_rows.push_back({"BACK", Act::Back});
+        say = g_fights_total == 0   ? "No fights are waiting. Host one, or look again in a moment."
+              : g_fights_total == 1 ? "1 fight is waiting."
+                                    : std::to_string(g_fights_total) + " fights are waiting.";
+        if (n && (more || g_fights_view || g_fights_first))
+            say += " Fights " + std::to_string(g_fights_first + g_fights_view + 1) + " to " +
+                   std::to_string(g_fights_first + std::min(n, g_fights_view + fit)) + ".";
+    } else if (p == Pop::Players) {
+        g_menu_title = "PLAYERS";
+        const size_t n = g_players.size(), fit = kMenuMax - 2;
+        if (g_players_view >= n) g_players_view = 0;
+        for (size_t i = g_players_view; i < n && i < g_players_view + fit; i++) {
+            const Player& pl = g_players[i];
+            std::string tag = pl.role == 2 ? "OWNER" : pl.role == 1 ? "ADMIN" : "";
+            if (pl.flags & 1) tag += tag.empty() ? "BANNED" : ", BANNED";
+            g_menu_rows.push_back({Upper(pl.nick), Act::Player, int(i), Upper(pl.nick) + (tag.empty() ? "" : ", " + tag)});
+        }
+        const bool more = g_players_view + fit < n || g_players_first + int(n) < g_players_total;
+        g_menu_rows.push_back({more ? "MORE PLAYERS" : "FROM THE START", Act::MorePlayers});
+        g_menu_rows.push_back({"BACK", Act::Back});
+        say = std::to_string(g_players_total) + (g_players_total == 1 ? " player." : " players.");
+        if (n && (more || g_players_view || g_players_first))
+            say += " Players " + std::to_string(g_players_first + g_players_view + 1) + " to " +
+                   std::to_string(g_players_first + std::min(n, g_players_view + fit)) + ".";
+    } else if (p == Pop::PlayerAct) {
+        const auto acts = PlayerActions();
+        if (g_player < g_players.size()) {
+            const Player& pl = g_players[g_player];
+            g_menu_title = Upper(pl.nick);
+            say = std::string(pl.role == 2 ? "Owner" : pl.role == 1 ? "Admin" : "Player") + (pl.flags & 1 ? ", banned." : ".");
+        }
+        for (size_t i = 0; i < acts.size(); i++) {
+            const int a = acts[i].first;
+            if (a == 0) continue;
+            const char* label = a == 1 ? "BAN" : a == 2 ? "UNBAN" : a == 6 ? "NEW CODE: SHOW IT" : a == 3 ? "NEW CODE: EMAIL IT"
+                              : a == 4 ? "MAKE ADMIN" : "MAKE PLAYER";
+            g_menu_rows.push_back({label, Act::PlayerDo, int(i), acts[i].second});
+        }
+        g_menu_rows.push_back({"BACK", Act::Back});
     } else if (p == Pop::Admin) {
         g_menu_title = "ADMIN";
         g_menu_rows = {{"PLAYERS", Act::Players}};
@@ -675,7 +757,8 @@ Pop AskList(int first);
 // A on a real menu's row
 Pop MenuPick(int row) {
     if (row < 0 || row >= int(g_menu_rows.size())) return g_up;
-    switch (g_menu_rows[size_t(row)].second) {
+    const Row& r = g_menu_rows[size_t(row)];
+    switch (r.act) {
     case Act::Online: return Pop::Servers;
     case Act::Lan: return Pop::Lan;
     case Act::LanHost:
@@ -692,6 +775,49 @@ Pop MenuPick(int row) {
     case Act::Admin: return Pop::Admin;
     case Act::Players: return AskPlayers(0);
     case Act::Server: g_entry = g_server_name; return Pop::EnterServerName;
+    case Act::UseServer: {
+        if (size_t(r.arg) >= g_servers.size()) return Pop::Servers;
+        const Server& sv = g_servers[size_t(r.arg)];
+        g_server = size_t(r.arg);
+        g_server_addr = sv.address, g_server_name = sv.name, g_email = sv.email, g_pass = sv.pass, g_key = sv.key;
+        return net::OnlineInfo(g_server_addr, g_key) ? Pop::Contacting : Pop::None;
+    }
+    case Act::AddServer: g_entry.clear(); return Pop::EnterAddr;
+    case Act::MoreServers: g_servers_view += kMenuMax - 3, g_menu_row[g_up] = 0; return Pop::Servers;
+    case Act::Fight: {
+        if (size_t(r.arg) >= g_fights.size()) return Pop::Fights;
+        g_fight = size_t(r.arg);
+        g_entry = g_fights[g_fight].code;
+        g_joining = g_fights[g_fight].nick;
+        g_online = true;
+        return net::OnlineJoin(g_server_addr, "", g_entry) ? Pop::WaitJoin : Pop::None;
+    }
+    case Act::MoreFights: {
+        g_menu_row[g_up] = 0;
+        if (g_fights_view + (kMenuMax - 2) < g_fights.size()) return g_fights_view += kMenuMax - 2, Pop::Fights;
+        const int next = g_fights_first + int(g_fights.size());
+        g_fights_view = 0;
+        return AskList(next < g_fights_total ? next : 0);
+    }
+    case Act::Player: g_player = size_t(r.arg), g_act = 0; return Pop::PlayerAct;
+    case Act::MorePlayers: {
+        g_menu_row[g_up] = 0;
+        if (g_players_view + (kMenuMax - 2) < g_players.size()) return g_players_view += kMenuMax - 2, Pop::Players;
+        const int next = g_players_first + int(g_players.size());
+        g_players_view = 0;
+        return AskPlayers(next < g_players_total ? next : 0);
+    }
+    case Act::PlayerDo: {
+        const auto acts = PlayerActions();
+        if (g_player >= g_players.size() || size_t(r.arg) >= acts.size()) return Pop::Players;
+        g_act = r.arg;
+        std::vector<uint8_t> f;
+        const uint32_t id = g_players[g_player].id;
+        for (int k = 0; k < 4; k++) f.push_back(uint8_t(id >> (8 * k)));
+        f.push_back(uint8_t(acts[size_t(r.arg)].first));
+        PutStr(f, "");
+        return StartAsk(Ask::Act, 0x1C, f);
+    }
     case Act::Back: break;
     }
     if (g_up == Pop::Online) net::OnlineStop();
@@ -722,14 +848,18 @@ std::string AskAS(X86Context& ctx, const char* fn, const char* path, std::initia
 // show p: a real menu in the title menu, else (the title's own rows back first) the popup, or nothing
 void Present(X86Context& ctx, Pop p) {
     if (IsReal(p)) {
-        const std::string say = MenuRows(p);
+        const bool again = std::find(g_trail.begin(), g_trail.end(), p) != g_trail.end();  // back to it, or a new page
+        std::string say = MenuRows(p);
+        if (again && p == Pop::Online) say.clear();  // signed in: said once
+        const size_t row = again && size_t(g_menu_row[p]) < g_menu_rows.size() ? size_t(g_menu_row[p]) : 0;
         g_up = p;
         Track(p);
         g_entry_up = false;
         g_menu_shown = true;
-        MenuOwnShown(g_menu_rows[0].first.c_str());
-        AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str()});
-        Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + g_menu_rows[0].first).c_str());
+        const std::string first = g_menu_rows[row].say.empty() ? g_menu_rows[row].text : g_menu_rows[row].say;
+        MenuOwnShown(first.c_str());
+        AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str(), std::to_string(row).c_str()});
+        Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + first).c_str());
         return;
     }
     if (g_menu_shown) {
@@ -822,6 +952,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             g_players.push_back(p);
         }
         g_player = g_keep_player < g_players.size() ? g_keep_player : 0;
+        g_players_view = g_keep_player < g_players.size() ? g_player - g_player % (kMenuMax - 2) : 0;
         g_keep_player = SIZE_MAX;
         return Pop::Players;
     }
@@ -868,6 +999,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             g_fights.push_back(f);
         }
         g_fight = g_keep_fight < g_fights.size() ? g_keep_fight : 0;
+        g_fights_view = g_keep_fight < g_fights.size() ? g_fight - g_fight % (kMenuMax - 2) : 0;
         g_keep_fight = SIZE_MAX;
         return Pop::Fights;
     }
@@ -1486,6 +1618,7 @@ void LanPopupTick(X86Context& ctx) {
     }
     if (g_pick.exchange(false)) {  // A on a real menu's row
         const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
+        g_menu_row[g_up] = row;
         return Present(ctx, MenuPick(row));
     }
     if (g_close.exchange(false)) return Present(ctx, Pop::None);
@@ -1578,7 +1711,7 @@ uint32_t PopupTextSet(uint32_t obj, const char* id) {
     }
     if (!std::strncmp(id, "$FN2M", 5) && (!std::strcmp(id + 5, "T") || (id[5] >= '0' && id[5] <= '8' && !id[6]))) {
         const size_t i = size_t(id[5] - '0');
-        const std::string text = id[5] == 'T' ? g_menu_title : i < g_menu_rows.size() ? g_menu_rows[i].first : std::string();
+        const std::string text = id[5] == 'T' ? g_menu_title : i < g_menu_rows.size() ? g_menu_rows[i].text : std::string();
         const uint32_t own = kernel::R32(obj + 0x54);
         kernel::W32(obj + 0x54, OurText(text));
         return own;
@@ -1617,6 +1750,14 @@ bool LanHostWait() {
 
 // the session began (netplay.cpp closes the popup): no popup up any more
 void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false; }
+// the reader (access_menu.cpp): what one of our rows says when highlighted, if not what it shows
+bool OwnRowSpoken(const char* id, char* out, size_t cap) {
+    if (!g_menu_shown || std::strncmp(id, "$FN2M", 5) || id[5] < '0' || id[5] > '8' || id[6]) return false;
+    const size_t i = size_t(id[5] - '0');
+    if (i >= g_menu_rows.size() || g_menu_rows[i].say.empty()) return false;
+    std::snprintf(out, cap, "%s", g_menu_rows[i].say.c_str());
+    return true;
+}
 }  // namespace fn2
 
 // RefPack: (source, destination), the size out
