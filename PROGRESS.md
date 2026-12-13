@@ -11,7 +11,7 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Smoke: `scripts/smoke.sh` (scripts/pad/fight.txt) SMOKE OK
 - Keyboard and mouse (kbm-input): punch keys by controller config, mouse punching by speed or position, PC typing on
   the on-screen keyboard; number pad punches, Right Ctrl block, Space haymakers; haymakers and the
-  owner's comma key not confirmed
+  owner's comma key not confirmed; menus: a mouse pointer highlights the row under it (mouse-hover branch)
 - GitHub: hk21x/fightnight2-recomp (private), main pushed; SDK on fork branch fn2-hold-aspect f54de77 (fork main
   5af29c1 + FN2's runtime changes), to gate before fork main
 - Windows: 8303063 on GPU-VM (Arc, 1920x800, fps_cap 240): 40 minutes of every mode, smooth motion 170-210 fps in play;
@@ -40,6 +40,63 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   played into a fight. Every epoch reports "desync at frame ~6" both ways, as the 2026-12-12 LAN logs did
   (fn2-net-a): not from this change.
 - Next: two different networks (NevEd and a friend), a whole fight over the relay, reader wording on the new popups.
+
+### 2026-12-13 - H is the menus' Help key
+- Owner's choice: H for Help (Y) in the menus instead of C. Out of a fight H presses Y and C does nothing; in a fight
+  C is still the clinch (Y). The keyboard's button pictures in the menus show H on Y's prompts (buttons.cpp: Look
+  carries menus, so they are redrawn on entering and leaving a fight); the fight's controls picture keeps C.
+- Evidence: real key presses at the main menu with FN2_KEY_PICTURES=1: C nothing, H "HELP. SELECT/CONTINUE...";
+  the prompt bar reads ENTER SELECT, H HELP. Saves unchanged.
+
+### 2026-12-13 - The block holds the mouse's guard; out of a fight only the menus' keys act
+- Owner's report: blocking with Ctrl and the trackpad pushed up dropped after a moment; F, G and the other fight keys
+  did things in the menus.
+- Block (punch_input.cpp): while a block key is held (either Ctrl, or on CONFIG 1-4 a key or mouse button bound to RT,
+  the right button by default) the mouse's stick stays where it was put: position mode no longer springs back, speed
+  mode keeps its last push. The arrows aim the block as the number pad does (up the head, down the body, diagonals
+  the parries), the d-pad let go meanwhile, for laptops without a number pad.
+- Menus: out of a fight (InFight) a control held only by fight keys is let go (MenuKeysOnly): Enter, Backspace, the
+  arrows, Escape, Tab, the mouse buttons, T and C (X and Y: Help) still act, a controller's own buttons are untouched;
+  the punch keys, Space and the Ctrls only act in a fight.
+- Evidence: blockhold.txt (CONFIG 1): position and speed mode, the stick up then Right Ctrl held 3 s: the game's
+  actions keep the stick up for exactly the 3 s (springing back after 70 ms before). Real key presses at the main menu
+  (keybd_event): F, U, S, G, E do nothing; Down, Up, Enter, Backspace move, open and go back; C opens Help. mouse.txt
+  fight: punches as before. Saves compared after: unchanged.
+
+### 2026-12-13 - Typing: a refused name's popup answers Enter; Load Profile and Profile manager read names
+- Owner's report: in Create Champ, typing a name and pressing Enter played the confirm sound but never got back to the
+  info screen; Load Profile did not read the profiles' names.
+- Cause: the keyboard's done() (cafeLib stdVirKB) plays keyboardselect, and when it refuses the name (fewer letters
+  than it needs, or the screen's own check) shows a popup over itself instead of closing. PC typing kept every key
+  for the keyboard and the pad at rest, so Enter never reached the popup's OK: stuck. Fixed (typing.cpp, menu_hover.cpp's
+  per-frame hook): while the keyboard is open, gStdPopup's _visible is checked each frame; while it is up the keys
+  go back to their bindings (Enter A, Escape B) and nothing is typed; when it closes the held key is swallowed. The
+  reader now says the popup ("THE MINIMUM NUMBER OF CHARACTERS MUST BE: 1. OK"), whose texts have no string ID.
+- Load Profile (screen STORAGE) and Profile manager draw profile names without string IDs, which the reader dropped
+  (as it drops song titles). STORAGE: the name drawn twice on opening is the highlighted one, said with the screen
+  name; moves say the name reached. Profile manager: a loaded profile's slot name is the row said.
+- Evidence: test runs with the saves copied aside (hdd-owner-backup-2026-12-13, put back byte for byte after):
+  empty name + Enter shows the popup, A closes it, JOHN + Enter closes the keyboard; "Storage. LOAD PROFILE.
+  PROFIL", "PROFILE" on down; "Profile manager. PROFIL", "NEW/LOAD" down, "PROFIL" up. Play Now fight: punches as
+  before.
+- Next: the owner tries both; which name check refused his name is not known (any refusal now works the same way).
+
+### 2026-12-12 - Mouse hover in the menus (mouse-hover)
+- Changed: src/game/menu_hover.cpp (new): out of a fight and out of LAN sessions the mouse moves a pointer (an arrow
+  drawn over the game, shown 4 s after it moves; raw counts like the punches, so the Mac's relative mouse works too).
+  The clip under it comes from APT's own MovieClip.hitTest, the stage point taken into each clip's parent space
+  through its ancestors' matrices, hidden clips skipped. Numbered menus (stdMenu) select the row by name with the
+  cursor click; popups (stdPopup) and scrolling lists (settings) are stepped by d-pad presses from controller 1's poll
+  (HoverPad, punch_input.cpp), so the game's own handlers keep their counts. A left click stays A (menu_mouse.cpp).
+  FN2_MENU_HOVER=0 turns it off. APT's own (switched-off) mouse was tried first: FINDINGS.
+- Evidence (scripted pointer sweeps, FN2_INPUT_TRACE): main menu, Game Modes, My Corner, Options and Profile Manager
+  rows highlight under the pointer, screenshots match; the reader says each row ("GAME MODES" ...). LAN PLAY / QUIT
+  popup: pointing at LAN PLAY moves its highlight there (screenshot), the menu behind stays put. Settings: the
+  highlight steps row by row to the pointer and back, read out ("ROUND LENGTH, 1 MINUTE"), not past the list's top or
+  bottom, nothing above the list. Point at GAME MODES + A opens Game Modes. A Play Now fight: no hover lines, mouse
+  punches as before.
+- Next: the owner tries it on his PC; screens with other layouts (Create Champ's editors, the corner select) are left
+  to the d-pad.
 
 ### 2026-12-12 - Haymakers wind up fully; comma by message; EA Extras' tutorial movies play
 - Haymakers: the stick recognizer (0x124BB) keeps a wind-up float at the input slot's +0x6C, 0 to 1: how far the stick

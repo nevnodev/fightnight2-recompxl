@@ -54,6 +54,8 @@ bool punch_keys = true;             // the setting: the punch keys play punches
 bool KeyboardTypingOpen();          // src/game/typing.cpp: the on-screen keyboard takes the keys
 void TypingInject(uint8_t c);       // src/game/typing.cpp: a character as if typed (the script's "type")
 int ControllerConfig(int port);     // src/game/controls.cpp: CONFIG 1-6 as 0-5, -1 unknown
+bool InFight();                     // src/game/ultrawide.cpp: a fight, not the front end's menus
+constexpr uint16_t kMenuHelpKey = 'H';  // Y out of a fight (Help); buttons.cpp draws it on the menus' Y
 void SetControllerConfig(int port, int config);  // src/game/controls.cpp: tests only
 uint32_t FightInputSteps();         // src/game/controls.cpp: the fight's input steps so far
 
@@ -320,7 +322,8 @@ struct PositionState {
 };
 PositionState g_pos;
 
-void PositionStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
+// hold: a block key is held (BlockHeld): the stick stays where the mouse put it, so a guard lasts while the block does
+void PositionStick(input::Pad& pad, bool have, float cx, float cy, float dt, bool hold) {
     const Clock::time_point now = Clock::now();
     if (!have) {
         g_pos = {};
@@ -332,7 +335,7 @@ void PositionStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
         const float m = std::hypot(g_pos.x, g_pos.y);
         if (m > 1) g_pos.x /= m, g_pos.y /= m;  // past the rim: slide round it
         g_pos.last_move = now;
-    } else if (Ms(now - g_pos.last_move) > kRestMs) {
+    } else if (!hold && Ms(now - g_pos.last_move) > kRestMs) {
         const float f = std::exp(-dt * 1000.0f / (kReturnMs / 3));
         g_pos.x *= f, g_pos.y *= f;
         if (std::hypot(g_pos.x, g_pos.y) < 0.02f) g_pos.x = g_pos.y = 0;
@@ -359,7 +362,7 @@ struct SpeedState {
 };
 SpeedState g_speed;
 
-void SpeedStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
+void SpeedStick(input::Pad& pad, bool have, float cx, float cy, float dt, bool hold) {
     const Clock::time_point now = Clock::now();
     if (!have) {
         g_speed = {};
@@ -377,7 +380,7 @@ void SpeedStick(input::Pad& pad, bool have, float cx, float cy, float dt) {
         // the push rises at once with the speed and, while the mouse keeps moving, falls slowly
         g_speed.push = std::max(want, g_speed.push - kHoldFade * dt);
         g_speed.last_move = now;
-    } else if (Ms(now - g_speed.last_move) > kStopMs) {
+    } else if (!hold && Ms(now - g_speed.last_move) > kStopMs) {
         g_speed.push = 0;
         g_speed.travel = 0;
         g_speed.dx = g_speed.dy = 0;
@@ -516,7 +519,7 @@ void PunchKeys(input::Pad& pad) {
     const app::Settings& s = app::Get();
     const void* hwnd = app::Window();
     const bool script = ScriptOn();
-    const bool keys_live = punch_keys && !KeyboardTypingOpen() &&
+    const bool keys_live = punch_keys && !KeyboardTypingOpen() && (script || InFight()) &&
                            (script || (s.keyboard && hwnd && GetForegroundWindow() == hwnd && !app::OverlayOpen()));
     uint32_t sk = 0;
     if (script) {
@@ -535,6 +538,14 @@ void PunchKeys(input::Pad& pad) {
         float x = 0, y = 0;
         for (const BlockDir& b : kBlockDirs)
             if (Down(b.vk)) x = b.x, y = b.y;
+        // or the arrows (laptops without a number pad): up the head, down the body, with left or right the parries;
+        // the d-pad they play is let go meanwhile
+        const float ax = float(Down(0x27)) - float(Down(0x25)), ay = float(Down(0x26)) - float(Down(0x28));
+        if (ax != 0 || ay != 0) {
+            const float m = std::hypot(ax, ay);
+            x = ax / m, y = ay / m;
+        }
+        pad.buttons &= uint16_t(~((1u << input::kUp) | (1u << input::kDown) | (1u << input::kLeft) | (1u << input::kRight)));
         if (config >= 4 && x == 0 && y == 0) y = 1;
         if (config < 4) pad.analog[input::kRT - input::kA] = 255;
         if (x != 0 || y != 0) {
@@ -599,6 +610,53 @@ void PunchKeys(input::Pad& pad) {
         g_playing = g_queued, g_queued = {}, g_started = now;
     }
 }
+// a block key held: either Ctrl, or (CONFIG 1-4, where RT blocks) a key or mouse button bound to RT
+bool BlockHeld(int config) {
+    for (uint16_t k : kBlockKeys)
+        if (Down(k) && !BoundElsewhere(k)) return true;
+    if (config >= 0 && config < 4)
+        for (uint16_t k : input::ControlKeys(input::kRT))
+            if (Down(k)) return true;
+    return false;
+}
+
+// Out of a fight only the menus' keys play controller 1: Enter and Backspace (A and B), the arrows, Escape and Tab,
+// the mouse's buttons, T (X, which some screens use) and H, the menus' Help key (Y; C, Y in a fight, is the clinch).
+// The fight's keys (F G, E R, C, Z V, P, W A S D, Shift) are let go there, as the punch keys are (PunchKeys); a
+// controller's own buttons are left alone.
+bool MenuKey(uint16_t k) {
+    switch (k) {
+        case 0x01: case 0x02: case 0x04:              // the mouse's buttons
+        case 0x08: case 0x09: case 0x0D: case 0x1B:   // Backspace, Tab, Enter, Escape
+        case 0x25: case 0x26: case 0x27: case 0x28:   // the arrows
+        case 'T':
+            return true;
+        default:
+            return false;
+    }
+}
+
+void MenuKeysOnly(input::Pad& pad) {
+    const void* hwnd = app::Window();
+    if (!app::Get().keyboard || InFight() || !hwnd || GetForegroundWindow() != hwnd) return;
+    const uint32_t physical = input::HeldControls();
+    for (int c = 0; c < input::kControls; c++) {
+        if (physical & (1u << c)) continue;
+        bool fight = false, menu = false;
+        for (uint16_t k : input::ControlKeys(c)) {
+            if (!k || !(GetAsyncKeyState(k) & 0x8000)) continue;
+            (MenuKey(k) ? menu : fight) = true;
+        }
+        if (!fight || menu) continue;
+        if (c < input::kA) pad.buttons &= uint16_t(~(1u << c));
+        else if (c <= input::kRT) pad.analog[c - input::kA] = 0;
+        else if (c == input::kLSLeft || c == input::kLSRight) pad.lx = 0;
+        else if (c == input::kLSUp || c == input::kLSDown) pad.ly = 0;
+        else if (c == input::kRSLeft || c == input::kRSRight) pad.rx = 0;
+        else pad.ry = 0;
+    }
+    if (GetAsyncKeyState(kMenuHelpKey) & 0x8000) pad.analog[input::kY - input::kA] = 255;
+}
 }  // namespace
 
 // Key trace (on in test builds while keyboard play is tuned; FN2_KEY_TRACE=0 off): each change of the keys that move,
@@ -634,14 +692,21 @@ void KeyTrace(const input::Pad& pad) {
     LOGR("kbm: keys [%s] pad LT %u stick %d %d", down.c_str(), lt, int(pad.lx), int(pad.ly));
 }
 
+bool HoverMove(float cx, float cy);  // src/game/menu_hover.cpp
+void HoverPad(input::Pad& pad);
+
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
     KeyTrace(pad);
+    MenuKeysOnly(pad);
     float cx = 0, cy = 0, dt = 0.016f;
-    const bool have = MouseCounts(cx, cy, dt);
+    bool have = MouseCounts(cx, cy, dt);
     if (ScriptOn()) pad.connected = true;
-    if (mouse_punch == 1) PositionStick(pad, have, cx, cy, dt);
-    else SpeedStick(pad, have, cx, cy, dt);
+    if (have && HoverMove(cx, cy)) have = false, cx = cy = 0;  // out of a fight: the menus' pointer (menu_hover.cpp)
+    HoverPad(pad);
+    const bool hold = InFight() && BlockHeld(ControllerConfig(0));  // the guard stays put while blocking
+    if (mouse_punch == 1) PositionStick(pad, have, cx, cy, dt, hold);
+    else SpeedStick(pad, have, cx, cy, dt, hold);
     PunchKeys(pad);
     if (ScriptOn()) {
         std::lock_guard<std::mutex> hold(g_script_lock);
