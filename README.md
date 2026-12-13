@@ -60,8 +60,8 @@ reader; see [What this fork adds](#what-this-fork-adds).
   online fights did. See [Playing against a friend](#playing-against-a-friend-lan-and-online).
 - **Keyboard and mouse for the whole game:** a key for every punch (they follow your controller configuration),
   haymakers on Space, blocks aimed with the number pad or the arrows, two ways of punching with the mouse (one made
-  for trackpads), clicking through the menus, and typing names straight into the on-screen keyboard. See
-  [Controls](#controls).
+  for trackpads), the mouse pointer in the menus, and typing names straight into the on-screen keyboard. Out of a
+  fight only the menus' keys act, so a stray fight key does nothing there. See [Controls](#controls).
 - **A Mac build:** `FightNight2.app`, universal (Apple Silicon and Intel), drawn with Vulkan. Like the Windows
   launcher it holds no game code: it builds it from your own disc at the first start.
 - **A built-in screen reader** for blind and low-vision players: see
@@ -97,7 +97,7 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **Achievements** | 10, for the Career's wins, knockouts and belts, a created champ, the fight store and a retirement, kept in `achievements.toml` beside the game. |
 | **Unlock everything** | One setting (the **Game** page) makes every venue, boxer, and Create Champ and fight store item available; your save keeps its own progress. |
 | **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl or the right mouse button blocks. WASD moves, Shift leans. |
-| **Mouse in the menus** | Click to choose, right click goes back, the wheel moves the selection. |
+| **Mouse in the menus** | A pointer: the row under it is highlighted, click to choose, right click goes back, the wheel moves the selection. |
 | **Typing** | Names go straight into the on-screen keyboard from the PC keyboard: Enter is done, Escape cancels. |
 | **LAN and online play** | Host or join a fight against a friend from the title menu. |
 | **Controllers** | Xbox, PlayStation and Switch pads with hot plugging and rumble. **Modern button pictures** show today's Xbox pad: LB and RB for White and Black, LT and RT, View and Menu. |
@@ -247,8 +247,8 @@ on 3 to 6 they press the face buttons those configurations punch with. In a figh
 | Haymaker | Space with a punch key | right stick, wound up |
 | Punch with the mouse | flick it (Mouse punching: stick speed), or move and pause (stick position, for trackpads) | right stick |
 | Lean; with a punch, to the body | Shift | LT |
-| Block | either Ctrl, or the right mouse button | RT |
-| Aim the block | while Ctrl is held: number pad 8 / 5 for the head / body, 7 9 4 6 to parry | right stick |
+| Block | either Ctrl, or the right mouse button; held, the guard stays where you aimed it | RT |
+| Aim the block | while Ctrl is held: number pad 8 / 5 or Up / Down for the head / body, 7 9 4 6 or the arrows' diagonals to parry | right stick |
 | Signature punch | F, E | A, LB |
 | Illegal blow | G, R | B, RB |
 | Taunt | T | X |
@@ -264,17 +264,16 @@ that binding instead of its punch; **Punch keys** and **Mouse punching** are on 
 
 | Action | Keyboard and mouse | Pad |
 |---|---|---|
-| Move the selection | arrows, wheel | d-pad, left stick |
+| Move the selection | arrows, mouse pointer, wheel | d-pad, left stick |
 | Choose | Enter, left click | A |
 | Back | Backspace, right click | B |
-| Help | C | Y |
+| Help | H | Y |
 | The screen's X action | T | X |
 | Back / Start buttons | Tab / Esc | View / Menu |
 | The on-screen keyboard | type letters and digits, Backspace deletes, Enter is done, Esc cancels | d-pad and A |
 
-Coming in the next update: the mouse pointer in the menus (the row under it highlighted), the block holding the
-mouse's aim while Ctrl is held, the arrows aiming the block, H for Help, and the fight's keys doing nothing in the
-menus.
+Out of a fight the fight's keys (F, G, C, WASD, the punch keys and the rest) do nothing, so a stray key cannot pick
+something in a menu.
 
 **Anywhere**
 
@@ -302,7 +301,7 @@ plugged into one console: the host is player 1 (blue corner), the other player i
   player chooses **HOST**, sets the rules and gets a four-letter code; the other chooses **JOIN** and types that code.
   The games connect directly when they can, and through the server when they cannot. Saved servers are kept in
   `servers.txt` beside the game (address, name and invite code, one a line; delete a line to forget a server).
-- The server software and a guide to setting one up come later. LAN play, and LAN play over Tailscale, need no
+- The server software and a guide for running one are not public yet. LAN play, and LAN play over Tailscale, need no
   server.
 
 ## Requirements
@@ -400,8 +399,7 @@ when you report a problem on the <a href="https://discord.gg/PQjkKsdtc">Discord 
 <sup>[(Back to top)](#table-of-contents)</sup>
 
 - **The boxers' limbs smooth too** with smooth motion, on every graphics card.
-- **Online play:** the server software and a guide to setting one up.
-- **The next update:** the mouse pointer in the menus, the held block, H for Help, menu-only keys, and typing fixes.
+- **Online play:** the server software and a guide to running one.
 - **The Mac build** packaged as an app.
 
 ## Community and support
@@ -437,11 +435,11 @@ when a screen reader is running.
   Automatic (on while NVDA or VoiceOver runs; the default), On or Off. It applies at the next start.
 
 What it reads:
-- Each menu screen's name, the highlighted item, and the item you reach each time you move.
+- Each menu screen's name, the highlighted item, and the item you reach each time you move (with the mouse too).
 - Settings as "label, value", and the new value when you change one; popups and questions with their buttons.
 - Corner, boxer and venue select, Create Champ's rows and ratings, Career's screens and schedule, the fight store,
-  EA Trax, help screens, and the judges' scores after a fight.
-- The on-screen keyboard: the key you move to, and each letter typed or deleted.
+  profiles by name in Load Profile and Profile Manager, EA Trax, help screens, and the judges' scores after a fight.
+- The on-screen keyboard: the key you move to, each letter typed or deleted, and a refused name's message.
 - My Gym's heavy bag and combo dummy with tones (high for the head, low for the body), and the cutman between rounds.
 - LAN and online popups, and the PC settings window (F1).
 
