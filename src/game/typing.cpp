@@ -57,6 +57,7 @@ bool Enabled() {  // FN2_PC_TYPING=0 turns it off (read at first use, not by a s
     return on;
 }
 std::atomic<bool> g_open{false};
+std::atomic<bool> g_popup{false};  // a popup over the keyboard (a name refused: too short ...): keys go to it as usual
 std::mutex g_lock;
 std::deque<uint8_t> g_chars;     // characters typed, not yet fetched
 std::atomic<int> g_fetched{-1};  // the key FE_GetAutoSaveFlag is to answer (-1: its own value)
@@ -101,7 +102,7 @@ void TypingEvent(const std::string& name) {
 
 // window thread: characters while the keyboard is open (true: taken, the host leaves it)
 bool TypingMessage(void* /*hwnd*/, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* /*result*/) {
-    if (!Enabled() || msg != kWmChar || !g_open || app::OverlayOpen()) return false;
+    if (!Enabled() || msg != kWmChar || !g_open || g_popup || app::OverlayOpen()) return false;
     const bool repeat = (lp & (1 << 30)) != 0;
     uint8_t c = 0;
     if (wp == 13 || wp == 27) {
@@ -143,10 +144,33 @@ void TypingFetch() {
     if (c && InputTrace()) LOGR("kbm: the on-screen keyboard takes key %d", c);
 }
 
+bool PopupShown(X86Context& ctx);  // menu_hover.cpp
+
+// game thread, after APT's update: while the keyboard is open, whether a popup is over it. The keyboard's done()
+// shows one when it refuses the name (fewer letters than it needs, or the screen's own check) and stays open under
+// it; the popup takes the pad (OK is A), so the keys go back to their bindings meanwhile: Enter is A, Escape B. When
+// it closes, the Enter that closed it is not A on the keyboard
+void TypingFrame(X86Context& ctx) {
+    if (!Enabled() || !g_open) {
+        g_popup = false;
+        return;
+    }
+    const bool up = PopupShown(ctx);
+    if (up == g_popup) return;
+    g_popup = up;
+    if (up) {
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_chars.clear();
+    } else {
+        input::SwallowHeld();
+    }
+    LOGR("fn2: a popup %s over the on-screen keyboard", up ? "opened" : "closed");
+}
+
 // controller 1's poll (test_pad.cpp): the keys held off while it is open, and L3 clicked while characters wait
 void TypingPad(input::Pad& pad) {
     static std::atomic<int64_t> s_click{0};  // when the current click began (0: none)
-    if (!Enabled() || !g_open) return;
+    if (!Enabled() || !g_open || g_popup) return;
     if (input::UsingKeyboard()) {  // the keys' bindings held off: the characters do the typing
         pad.buttons = 0;
         std::memset(pad.analog, 0, sizeof(pad.analog));

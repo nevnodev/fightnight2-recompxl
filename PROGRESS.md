@@ -22,6 +22,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - Typing: a refused name's popup answers Enter; Load Profile and Profile manager read names
+- Owner's report: in Create Champ, typing a name and pressing Enter played the confirm sound but never got back to the
+  info screen; Load Profile did not read the profiles' names.
+- Cause: the keyboard's done() (cafeLib stdVirKB) plays keyboardselect, and when it refuses the name (fewer letters
+  than it needs, or the screen's own check) shows a popup over itself instead of closing. PC typing kept every key
+  for the keyboard and the pad at rest, so Enter never reached the popup's OK: stuck. Fixed (typing.cpp, menu_hover.cpp's
+  per-frame hook): while the keyboard is open, gStdPopup's _visible is checked each frame; while it is up the keys
+  go back to their bindings (Enter A, Escape B) and nothing is typed; when it closes the held key is swallowed. The
+  reader now says the popup ("THE MINIMUM NUMBER OF CHARACTERS MUST BE: 1. OK"), whose texts have no string ID.
+- Load Profile (screen STORAGE) and Profile manager draw profile names without string IDs, which the reader dropped
+  (as it drops song titles). STORAGE: the name drawn twice on opening is the highlighted one, said with the screen
+  name; moves say the name reached. Profile manager: a loaded profile's slot name is the row said.
+- Evidence: test runs with the saves copied aside (hdd-owner-backup-2026-12-13, put back byte for byte after):
+  empty name + Enter shows the popup, A closes it, JOHN + Enter closes the keyboard; "Storage. LOAD PROFILE.
+  PROFIL", "PROFILE" on down; "Profile manager. PROFIL", "NEW/LOAD" down, "PROFIL" up. Play Now fight: punches as
+  before.
+- Next: the owner tries both; which name check refused his name is not known (any refusal now works the same way).
+
 ### 2026-12-12 - Mouse hover in the menus (mouse-hover)
 - Changed: src/game/menu_hover.cpp (new): out of a fight and out of LAN sessions the mouse moves a pointer (an arrow
   drawn over the game, shown 4 s after it moves; raw counts like the punches, so the Mac's relative mouse works too).

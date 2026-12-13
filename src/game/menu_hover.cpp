@@ -166,6 +166,12 @@ std::string HitAt(X86Context& ctx, const char* path, float x, float y) {
 }
 }  // namespace
 
+// typing.cpp, on the game thread: a popup (stdPopup) is up, as over the on-screen keyboard when a name is refused
+bool PopupShown(X86Context& ctx) {
+    const uint32_t pop = ObjectAt(ctx, "_root.gStdPopup");
+    return pop && Shown(pop);
+}
+
 // controller 1's poll (punch_input.cpp): the mouse's counts out of a fight (x right, y up, sensitivity applied);
 // true when the pointer took them
 bool HoverMove(float cx, float cy) {
@@ -376,9 +382,14 @@ X86_FUNC(sub_001C77F0) {
     __imp__sub_001C77F0(ctx, base);
 }
 
-// 0x1D5010 (thiscall on the APT player): its update; the pointer's row after it
+namespace fn2 {
+void TypingFrame(X86Context& ctx);  // typing.cpp
+}
+
+// 0x1D5010 (thiscall on the APT player): its update; typing's popup check and the pointer's row after it
 X86_EXTERN_FUNC(__imp__sub_001D5010);
 X86_FUNC(sub_001D5010) {
     __imp__sub_001D5010(ctx, base);
+    fn2::TypingFrame(ctx);
     fn2::HoverStep(ctx);
 }

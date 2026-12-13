@@ -13,6 +13,7 @@
 
 namespace fn2 {
 bool LanRulesMode();  // lan_rules.cpp: the Settings screen is the LAN rules screen
+bool KeyboardTypingOpen();  // typing.cpp: the on-screen keyboard is open
 }
 
 #define MAX_TEXT 512
@@ -34,6 +35,12 @@ static int g_items_n;
 static ULONGLONG g_quiet_at;  // finish the batch at this time unless more text arrives
 static ULONGLONG g_give_up;   // finish the batch at this time regardless
 static int g_screen_spoken;
+// Storage (Load Profile's list of saves): its rows are the profiles' names, drawn without a string ID like the
+// song titles. Opened, it draws each name, then the highlighted one again; a move redraws the row left and the one
+// reached
+static int g_storage, g_storage_n, g_storage_said;
+static char g_storage_names[16][64];
+static char g_storage_intro[MAX_TEXT * 3];  // the screen's announcement, said again with the name (one utterance)
 static char g_scr_info[MAX_TEXT * 2];  // header texts drawn before the screen's first row
 // the career schedule's header: EARNINGS: and ACCOUNT labels, then their two amounts
 static char g_sched_money[2][32];
@@ -969,6 +976,9 @@ void MenuOnCommand(const char* cmd) {
         lstrcpynA(g_screen_id, id, sizeof g_screen_id);
         g_desc_screen = 0;
         g_trax = !lstrcmpA(id, "EATRAX");
+        g_storage = !lstrcmpA(id, "STORAGE");
+        g_storage_n = g_storage_said = 0;
+        g_storage_intro[0] = 0;
         for (int k = 0; k < (int)(sizeof kDescRows / sizeof kDescRows[0]); k++)
             if (!lstrcmpA(kDescRows[k].screen, id)) g_desc_screen = 1;
         g_scr_ids_n = 0;
@@ -1146,11 +1156,23 @@ void MenuOnText(const char* id, const char* text_in) {
     int tn = lstrlenA(text);
     // a popup's question can be built from a name ("FIGHT ERIC COLLINS?"); a reward is told in plain sentences
     if (g_popup_open && tn && text[tn - 1] == '?') plain_value = 1;
+    // the on-screen keyboard's popup when it refuses a name: its message and OK are built, not from the string table
+    // (the keyboard's own DONE and BACK, redrawn under it, are not the popup's)
+    if (g_popup_open && fn2::KeyboardTypingOpen()) {
+        if (HasDollar(id)) return;
+        plain_value = 1;
+    }
     // (at least five words, so a song title like "MANHOOD FEAT. O.G.B." is not one)
     int words = 1;
     for (const char* p = text; *p; p++) words += *p == ' ' && p[1] && p[1] != ' ';
     if ((!lstrcmpA(g_screen_id, "REWARDS") || !lstrcmpA(g_screen_id, "REWARDS2D")) && IsSentence(text) && words >= 5)
         plain_value = 1;
+    if (g_storage && (g_batch == BATCH_SCREEN || g_batch == BATCH_MOVE)) plain_value = 1;
+    // Profile manager: a loaded profile's slot shows its name (no string ID), drawn first when it is the focused row;
+    // a move redraws the rows left and reached (the song titles are drawn with the screen, after its first row)
+    int profile_row = !lstrcmpA(g_screen_id, "PROFILEMGR") && !HasDollar(id) &&
+                      ((g_batch == BATCH_SCREEN && !g_screen_spoken) || g_batch == BATCH_MOVE);
+    if (profile_row) plain_value = 1;
     if (!HasDollar(id) && !picker && !(g_trax && g_batch == BATCH_MOVE) && !plain_value) return;
     char say[MAX_TEXT * 3];
     say[0] = 0;
@@ -1163,7 +1185,22 @@ void MenuOnText(const char* id, const char* text_in) {
     }
     if (g_batch == BATCH_SCREEN) {
         if (g_picker && g_prev_n < MAX_BATCH && !InPrev(text)) Copy(g_prev[g_prev_n++], text);
-        if (!HasDollar(id)) {
+        if (!HasDollar(id) && !profile_row) {
+            // Storage: a profile's name drawn a second time is the highlighted one, said after the screen's name
+            if (g_storage) {
+                int seen = 0;
+                for (int k = 0; k < g_storage_n; k++) seen |= !lstrcmpA(g_storage_names[k], text);
+                if (!seen && g_storage_n < 16) lstrcpynA(g_storage_names[g_storage_n++], text, 64);
+                if (seen && g_screen_spoken && !g_storage_said) {
+                    g_storage_said = 1;
+                    Copy(g_focus, text);
+                    lstrcpynA(say, g_storage_intro, sizeof say);
+                    Append(say, sizeof say, ". ", text);
+                }
+                LeaveCriticalSection(&g_lock);
+                if (say[0]) Speak(say);
+                return;
+            }
             // a name on a picker screen: part of the first announcement only
             if (g_desc_screen) KeepScrId(id, text);
             LeaveCriticalSection(&g_lock);
@@ -1178,7 +1215,7 @@ void MenuOnText(const char* id, const char* text_in) {
         KeepScrId(id, text);
         // the first item is the focused one: say it with the title right away (skipping a header that repeats it).
         // A text built from several pieces ("1995 - $4614 1 $1414 20") is a header, read after that row
-        if (!g_screen_spoken && !g_desc_screen && !PlainId(id)) {
+        if (!g_screen_spoken && !g_desc_screen && !PlainId(id) && !profile_row) {
             if (lstrlenA(g_scr_info) < (int)sizeof(g_scr_info) - MAX_TEXT) Append(g_scr_info, sizeof g_scr_info, ". ", text);
         } else if (!g_screen_spoken && !g_desc_screen && lstrcmpiA(text, g_title)) {
             // the LAN rules screen draws its rows' labels in the movie's order, not the panel's: its first row (GAME
@@ -1186,6 +1223,7 @@ void MenuOnText(const char* id, const char* text_in) {
             if (fn2::LanRulesMode()) lstrcpynA(say, "LAN rules", sizeof say);
             else wsprintfA(say, "%s. %s", g_title, text);
             if (g_scr_info[0]) Append(say, sizeof say, ". ", g_scr_info);
+            if (g_storage) lstrcpynA(g_storage_intro, say, sizeof g_storage_intro);
             Copy(g_focus, text);
             g_screen_spoken = 1;
         }
