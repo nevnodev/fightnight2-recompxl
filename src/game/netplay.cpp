@@ -1436,6 +1436,28 @@ bool CopyText(const std::string& text) {
     return false;
 #endif
 }
+// the clipboard's text (Ctrl+V in an entry popup); empty where there is none or no clipboard to use
+std::string PasteText() {
+#ifdef _WIN32
+    std::string out;
+    if (!OpenClipboard(nullptr)) return out;
+    if (HANDLE mem = GetClipboardData(CF_UNICODETEXT)) {
+        if (const wchar_t* w = (const wchar_t*)GlobalLock(mem)) {
+            const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+            if (n > 1 && n < 4096) {
+                out.resize(size_t(n));
+                WideCharToMultiByte(CP_UTF8, 0, w, -1, out.data(), n, nullptr, nullptr);
+                out.resize(size_t(n - 1));
+            }
+            GlobalUnlock(mem);
+        }
+    }
+    CloseClipboard();
+    return out;
+#else
+    return std::string();
+#endif
+}
 std::string OnlineServerKey() {
     std::lock_guard<std::mutex> hold(online_lock);
     return sealing.ready ? Hex(sealing.server_pub, 32) : std::string();

@@ -349,6 +349,7 @@ bool OnlineInfo(const std::string& server, const std::string& key);
 std::string OnlineServerKey();
 int OnlineFlags();
 bool CopyText(const std::string& text);
+std::string PasteText();
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
 int OnlineAnswer(std::vector<uint8_t>& answer, std::string& why);
 bool OnlineHost(const std::string& server, const std::string& rules);
@@ -757,6 +758,22 @@ void Typed(char c) {
     Speak(SaidChar(c).c_str());
     g_dirty = true, g_typed = std::chrono::steady_clock::now();
 }
+// Ctrl+V: the clipboard's text typed in (what the box can't take left out: an FN code's dash, spaces around it)
+void Paste() {
+    const std::string text = net::PasteText();
+    const size_t before = g_entry.size();
+    for (char c : text) {
+        if (g_up == Pop::EnterCode || g_up == Pop::EnterFn) c = char(std::toupper((unsigned char)c));
+        if (g_up == Pop::EnterEmail) c = char(std::tolower((unsigned char)c));
+        if (c && std::strchr(EntrySet(), c) && g_entry.size() < EntryMax()) g_entry += c;
+    }
+    if (g_entry.size() == before) {
+        Speak(text.empty() ? "Nothing to paste." : "Nothing in the clipboard fits here.");
+        return;
+    }
+    Speak(("Pasted. " + (g_up == Pop::EnterFn || g_up == Pop::EnterCode ? Spelled(g_entry) : g_entry)).c_str());
+    g_dirty = true, g_typed = std::chrono::steady_clock::now();
+}
 void Erase() {
     if (g_entry.empty()) return;
     const char c = g_entry.back();
@@ -1131,7 +1148,7 @@ bool LanPopup() {
     case Pop::EnterFn:
         title = "FN CODE";
         text = g_fn_note + "TYPE YOUR FN CODE: " + (g_entry.size() > 4 ? g_entry.substr(0, 4) + "-" + g_entry.substr(4) : g_entry) +
-               "_   ITS EIGHT LETTERS AND NUMBERS ARE IN THE EMAIL FROM THE SERVER. LOST IT? LEAVE IT EMPTY AND PRESS OK.";
+               "_   ITS EIGHT LETTERS AND NUMBERS ARE IN THE EMAIL FROM THE SERVER (CONTROL V PASTES). LOST IT? LEAVE IT EMPTY AND PRESS OK.";
         b0 = "OK", b1 = "CANCEL";
         break;
     case Pop::LostCode:
@@ -1281,7 +1298,8 @@ void LanPopupTick(X86Context& ctx) {
         else if (k == 0x81) Cycle(-1);
         else if (k == 0x82) {
             Typed(EntrySet()[0]);
-        } else Typed(char(k));
+        } else if (k == 0x16) Paste();  // Ctrl+V
+        else Typed(char(k));
         if (press >= 0) break;
     }
     if (press >= 0) {  // Enter or Escape: the popup's button, as if pressed
