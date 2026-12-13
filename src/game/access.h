@@ -101,6 +101,8 @@ void MenuInit(void);
 void MenuOnCommand(const char* cmd);
 void MenuOnText(const char* id, const char* text);
 void MenuTick(void);
+void MenuOwnShown(const char* focus);  // menus.cpp shows a real menu of its own and says it (focus: its first row):
+                                       // its first draw is not read
 void MenuOnGameTitle(const char* text);
 void MenuOnGameItem(const char* text);
 void PostTick(void);  // access_hooks.cpp

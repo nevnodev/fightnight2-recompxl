@@ -690,6 +690,18 @@ static void StartBatch(int kind, ULONGLONG wait, char* say, int cap) {
 
 void MenuInit(void) { InitializeCriticalSection(&g_lock); }
 
+// a real menu of menus.cpp's (its rows' IDs $FN2M0..8, its title's $FN2MT) is being shown: what was being collected is
+// dropped and its first draw is left alone (menus.cpp says the menu); its moves are read like any menu's
+static volatile ULONGLONG g_own_until;
+void MenuOwnShown(const char* focus) {
+    EnterCriticalSection(&g_lock);
+    Copy(g_focus, focus);
+    g_batch = BATCH_NONE;
+    g_items_n = 0;
+    g_own_until = GetTickCount64() + 400;
+    LeaveCriticalSection(&g_lock);
+}
+
 // ---- the on-screen keyboard (profile and boxer names): a move plays "keyboardnav", then redraws the key left and
 // the key reached; the name being typed is drawn with a cursor, "PROFILE_" ----
 static ULONGLONG g_kb_at;
@@ -1040,6 +1052,7 @@ void MenuOnCommand(const char* cmd) {
 
 // a text field got its text: id is what the movie set ("$1000"), text what it shows after lookup ("PLAY NOW")
 void MenuOnText(const char* id, const char* text_in) {
+    if (id && !StrCmpNA_(id, "$FN2M", 5) && (id[5] == 'T' || GetTickCount64() < g_own_until)) return;
     char text[MAX_TEXT];
     Copy(text, text_in);
     // names use a control character between first and last name; "OPPONENT: X<ctl>TIME TO FIGHT: ..." between lines

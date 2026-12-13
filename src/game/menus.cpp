@@ -61,6 +61,7 @@ bool LanLinked();
 }
 }
 extern void Speak(const char* utf8);  // access.cpp: said through the screen reader, and logged
+extern void MenuOwnShown(const char* focus);  // access_menu.cpp: our menu is about to show and says itself
 
 namespace {
 uint32_t BE(uint32_t va) {
@@ -425,13 +426,15 @@ std::string g_new_name;          // the server's new name, while the owner types
 std::vector<Pop> g_trail;
 size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: the item it was on
 // real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
-enum class Act { Host, Join, Admin, Players, Server, Back };
+enum class Act { Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back };
 bool g_menu_shown = false;               // the title menu shows our rows
 Pop g_present = Pop::None;               // to show at the next tick (a real menu, or a popup after one)
 std::atomic<bool> g_pick{false};         // A on one of our rows: which one, asked at the next tick
 std::vector<std::pair<std::string, Act>> g_menu_rows;
 std::string g_menu_title;
+std::chrono::steady_clock::time_point g_backed;  // when B last went back from the tick: the popup's own B after it is the same press
 std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
+std::atomic<bool> g_close{false};  // a real menu's back to the title: its rows put back at the next tick
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
 std::string g_message;          // Pop::Message's text
@@ -612,9 +615,9 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
            " THEY SIGN IN WITH THEIR EMAIL AND THIS CODE.";
 }
 // the screens shown as real menus
-bool IsReal(Pop p) { return p == Pop::Online || p == Pop::Admin; }
+bool IsReal(Pop p) { return p == Pop::Choice || p == Pop::Lan || p == Pop::Online || p == Pop::Admin; }
 bool IsMenu(Pop p) {
-    return p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
+    return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
            p == Pop::PlayerAct || p == Pop::Fights;
 }
 // a popup shown: a menu screen joins the trail (one already on it: back to it, the rest dropped)
@@ -630,7 +633,7 @@ Pop AskList(int first);
 // back: the menu screen before this one (lists asked again, as they now are); none: the popup closes
 Pop Back() {
     if (!g_trail.empty() && g_trail.back() == g_up) g_trail.pop_back();
-    if (g_trail.empty()) return Pop::Choice;  // the servers list's back: the title's PLAY / QUIT popup
+    if (g_trail.empty()) return Pop::None;  // NETPLAY's back: the title's own rows
     const Pop to = g_trail.back();
     if (to == Pop::Players) return g_keep_player = g_player, AskPlayers(g_players_first);
     if (to == Pop::Fights) return g_keep_fight = g_fight, AskList(g_fights_first);
@@ -641,7 +644,14 @@ std::string Upper(std::string s);
 std::string MenuRows(Pop p) {
     g_menu_rows.clear();
     std::string say;
-    if (p == Pop::Online) {
+    if (p == Pop::Choice) {
+        g_menu_title = "NETPLAY";
+        g_menu_rows = {{"ONLINE", Act::Online}, {"LAN PLAY", Act::Lan}, {"BACK", Act::Back}};
+    } else if (p == Pop::Lan) {
+        g_menu_title = "LAN PLAY";
+        g_menu_rows = {{"HOST A FIGHT", Act::LanHost}, {"JOIN A FIGHT", Act::LanJoin}, {"BACK", Act::Back}};
+        say = "Play on your network.";
+    } else if (p == Pop::Online) {
         g_menu_title = Upper(g_server_name.empty() ? g_server_addr : g_server_name);
         g_menu_rows = {{"HOST A FIGHT", Act::Host}, {"JOIN A FIGHT", Act::Join}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
@@ -650,7 +660,7 @@ std::string MenuRows(Pop p) {
             while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
                 g_menu_rows.push_back({"ROW " + std::to_string(g_menu_rows.size() + 1), Act::Back});
         say = (g_nick.empty() ? std::string() : "Signed in as " + g_nick + (g_role == 2 ? ", owner" : g_role == 1 ? ", admin" : "") + ". ") +
-              g_menu_title + ". " + std::to_string(g_server_players) + (g_server_players == 1 ? " player" : " players") + " on it." +
+              std::to_string(g_server_players) + (g_server_players == 1 ? " player" : " players") + " on it." +
               (g_welcome.empty() ? std::string() : " The server says: " + g_welcome);
         g_welcome.clear();
     } else if (p == Pop::Admin) {
@@ -666,6 +676,13 @@ Pop AskList(int first);
 Pop MenuPick(int row) {
     if (row < 0 || row >= int(g_menu_rows.size())) return g_up;
     switch (g_menu_rows[size_t(row)].second) {
+    case Act::Online: return Pop::Servers;
+    case Act::Lan: return Pop::Lan;
+    case Act::LanHost:
+        g_online = false;
+        LanRulesHost();  // the rules screen first; START there hosts (LanHostWait)
+        return Pop::None;
+    case Act::LanJoin: return net::LanJoin() ? Pop::WaitJoin : Pop::None;
     case Act::Host:
         net::OnlineStop();
         g_online = true;
@@ -710,8 +727,9 @@ void Present(X86Context& ctx, Pop p) {
         Track(p);
         g_entry_up = false;
         g_menu_shown = true;
-        if (!say.empty()) Speak(say.c_str());
+        MenuOwnShown(g_menu_rows[0].first.c_str());
         AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str()});
+        Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + g_menu_rows[0].first).c_str());
         return;
     }
     if (g_menu_shown) {
@@ -1008,12 +1026,14 @@ bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
 // menu screen (back)
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
+    LOGR("fn2: menus: button %d on %d (menu %d, back %d)", button, int(g_up), int(g_menu_shown), int(g_back.load()));
+    if (button == 1 && std::chrono::steady_clock::now() - g_backed < std::chrono::milliseconds(600)) return;
     g_chosen = true;
     g_entry_up = false;
     if (g_menu_shown && IsReal(g_up)) {  // a real menu: A on a row (which one: the next tick), else back
         g_back = false;
         if (button == 0) g_pick = true, g_next = Pop::None;
-        else g_next = Back();
+        else if ((g_next = Back()) == Pop::None) g_close = true;  // back to the title's own rows: at the next tick
         return;
     }
     if (button == 1 && IsMenu(g_up) && g_back.exchange(false)) button = 2;  // the popup took B as its second button
@@ -1468,6 +1488,7 @@ void LanPopupTick(X86Context& ctx) {
         const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
         return Present(ctx, MenuPick(row));
     }
+    if (g_close.exchange(false)) return Present(ctx, Pop::None);
     if (g_present != Pop::None) {
         const Pop p = g_present;
         g_present = Pop::None;
@@ -1491,6 +1512,7 @@ void LanPopupTick(X86Context& ctx) {
     }
     if (press >= 0) {  // Enter or Escape: the popup's button, as if pressed
         LanCallAS(ctx, "close", "_root.gStdPopup");
+        if (press == 2) g_backed = std::chrono::steady_clock::now();
         LanButton(press);
         LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
         return;
@@ -1544,7 +1566,7 @@ void LanPopupTick(X86Context& ctx) {
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
-    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "ONLINE / LAN / QUIT"  // the sixth title row
+    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "NETPLAY"  // the sixth title row
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"
