@@ -5,15 +5,21 @@ set -eu
 NAME="${1:-Fight Night Round 2 server}"
 PORT="${2:-41960}"
 
-command -v python3 >/dev/null || { apt-get update && apt-get install -y python3; }
+# python3 and its cryptography package (player accounts and encryption)
+python3 -c "import cryptography" 2>/dev/null || { apt-get update && apt-get install -y python3 python3-cryptography; }
 id fn2 >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin fn2
 install -d -m 755 /opt/fn2-server
 install -m 755 fn2_server.py /opt/fn2-server/fn2_server.py
+install -m 644 fn2_accounts.py blocked_names.txt /opt/fn2-server/
 
-cat > /etc/fn2-server.env <<EOF
-FN2_SERVER_NAME=$NAME
-FN2_SERVER_PORT=$PORT
-EOF
+# the name and port (other settings in the file are kept)
+touch /etc/fn2-server.env
+sed -i '/^FN2_SERVER_NAME=/d; /^FN2_SERVER_PORT=/d' /etc/fn2-server.env
+printf 'FN2_SERVER_NAME=%s\nFN2_SERVER_PORT=%s\n' "$NAME" "$PORT" >> /etc/fn2-server.env
+
+# the email service's settings and password: only root reads this file (see README.md, "Email")
+[ -f /etc/fn2-server-mail.env ] || printf '# FN2_MAIL=smtp\n# FN2_MAIL_HOST=\n# FN2_MAIL_PORT=587\n# FN2_MAIL_USER=\n# FN2_MAIL_PASSWORD=\n# FN2_MAIL_FROM=\n# FN2_SERVER_SUPPORT=\n' > /etc/fn2-server-mail.env
+chmod 600 /etc/fn2-server-mail.env
 
 install -m 644 fn2-server.service /etc/systemd/system/fn2-server.service
 systemctl daemon-reload
@@ -28,9 +34,19 @@ exec runuser -u fn2 -- /usr/bin/python3 /opt/fn2-server/fn2_server.py invite "$@
 EOF2
 chmod 755 /usr/local/bin/fn2-invite
 
+# fn2-account: player accounts (list, new, role, ban, unban, code, remove)
+cat > /usr/local/bin/fn2-account <<'EOF2'
+#!/bin/sh
+# fn2-account list | new EMAIL NICK [--role owner] | role EMAIL owner|admin|player | ban EMAIL [--reason ".."] |
+#             unban EMAIL | code EMAIL | remove EMAIL
+exec runuser -u fn2 -- /usr/bin/python3 /opt/fn2-server/fn2_server.py account "$@"
+EOF2
+chmod 755 /usr/local/bin/fn2-account
+
 # the firewall: open the game's UDP port (and keep SSH open) where ufw is in use
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     ufw allow "$PORT/udp" >/dev/null
 fi
-echo "fn2-server is running on UDP port $PORT as \"$NAME\" (invite codes needed). Logs: journalctl -u fn2-server -f"
-echo "Make a player's invite code: fn2-invite new --note \"their name\""
+echo "fn2-server is running on UDP port $PORT as \"$NAME\". Logs: journalctl -u fn2-server -f"
+echo "Players register in the game (email, nickname, then the FN code emailed to them). Accounts: fn2-account list"
+echo "Email sending is set in /etc/fn2-server-mail.env (until then FN codes only appear in the log)."

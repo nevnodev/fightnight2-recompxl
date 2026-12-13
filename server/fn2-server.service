@@ -5,9 +5,10 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=/etc/fn2-server.env
+EnvironmentFile=-/etc/fn2-server-mail.env
 ExecStart=/usr/bin/python3 /opt/fn2-server/fn2_server.py
 User=fn2
-# the invite codes: /var/lib/fn2-server/invites.json (fn2-invite new|list|revoke)
+# its key, the accounts (fn2-account) and protocol 2 invite codes (fn2-invite): /var/lib/fn2-server
 StateDirectory=fn2-server
 StateDirectoryMode=0750
 Restart=always

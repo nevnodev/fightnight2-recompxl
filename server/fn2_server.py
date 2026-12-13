@@ -1,10 +1,38 @@
 #!/usr/bin/env python3
 """Fight Night Round 2 (recomp) online server: lobby codes, UDP hole punching and a relay fallback.
 
-One file, Python 3.8+ standard library only. Anyone can run one; the game asks the player for a server's address.
+Python 3.8+, standard library plus the "cryptography" package for accounts (Ubuntu: python3-cryptography). Anyone can
+run one; the game asks the player for a server's address.
 
-  python3 fn2_server.py --name "My Server" [--port 41960] [--bind 0.0.0.0] [--invites FILE] [--open]
-  python3 fn2_server.py invite new [--note "who it is for"] | list | revoke CODE   (the invite codes)
+  python3 fn2_server.py --name "My Server" [--port 41960] [--bind 0.0.0.0] [--state DIR] [--open]
+  python3 fn2_server.py account list | new EMAIL NICK | role EMAIL owner|admin|player | ban EMAIL [--reason ..] |
+                        unban EMAIL | code EMAIL | remove EMAIL                       (player accounts, see fn2_accounts.py)
+  python3 fn2_server.py invite new [--note "who it is for"] | list | revoke CODE   (protocol 2 invite codes)
+
+Protocol 3 (this build of the game): players have accounts (email, nickname, an FN code sent by email; see
+fn2_accounts.py) and everything between a game and the server is encrypted. The server has a key pair (made at first
+start, kept in the state folder); its public key comes in INFO3_R and the game keeps it with the server's address. Each
+game run makes its own key pair; the two make a shared key (X25519, then keyed BLAKE2b-256 of b"FN2S key" + client
+public + server public) and every message is sealed with ChaCha20-Poly1305 (12-byte random nonce):
+  9    INFO3     c->s  nonce u32, zeros up to 96 bytes in all (so the answer is never bigger than the question)
+  10   INFO3_R   s->c  nonce u32, protocol u16, players u16, lobbies u16, flags u8 (1 accounts), server public (32),
+                       name_len u8, name
+  0x20 SEALED    c->s  client public (32), nonce (12), sealed message, tag (16); additional data: the first 5 bytes
+  0x21 SEALED    s->c  nonce (12), sealed message, tag (16); additional data: the first 5 bytes
+A sealed message is type u8, request id u32 and its fields; strings are u8 length + UTF-8. Answers carry the request's id.
+  0x10 CHECK_EMAIL  email                         -> 0x11 EMAIL_R  status u8, nickname (when known)
+  0x12 REGISTER     email, nickname               -> 0x13 RESULT   status u8, seconds to wait u32
+  0x14 NEW_CODE     email                         -> 0x13 RESULT   (a new FN code by email: one lost)
+  0x15 SIGN_IN      email, FN code, device (16)   -> 0x16 WELCOME  status u8, login pass (16), role u8, nickname
+  0x17 RESUME       login pass (16), device (16)  -> 0x16 WELCOME  (login pass zeros)
+  3    HOST         build u32, local ip (4), local port u16                -> 4 HOSTED  code (4)
+  5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
+                                                    public port u16, local ip, local port u16, the other's nickname
+  8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
+                                                                                         6 not signed in)
+Hosting and joining need a sign-in (SIGN_IN or RESUME) under the same game key first. Status values: fn2_accounts.py.
+
+Protocol 2 (the first online build) still works alongside, with invite codes, unencrypted:
 
 Invite codes: unless --open, the server answers only players with a valid invite code (eight letters and digits,
 written XXXX-XXXX). Each player gets their own, so one can be revoked alone. The codes live in a JSON file (--invites,
@@ -32,6 +60,8 @@ Every server message starts with the magic b"FN2S" and a type byte; numbers are 
 """
 import argparse
 import asyncio
+import concurrent.futures
+import hashlib
 import json
 import logging
 import os
@@ -40,6 +70,15 @@ import socket
 import struct
 import time
 
+try:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+    from cryptography.hazmat.primitives import serialization
+except ImportError:  # accounts (protocol 3) need it; protocol 2 runs without
+    X25519PrivateKey = None
+
+import fn2_accounts as acc
+
 MAGIC = b"FN2S"
 PROTOCOL = 2
 INFO, INFO_R, HOST, HOSTED, JOIN, PEER, ERROR, BYE = range(1, 9)
@@ -47,7 +86,13 @@ E_NO_CODE, E_VERSION, E_FULL, E_RATE, E_INVITE = 1, 2, 3, 4, 5
 INVITE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no I, O, 0 or 1
 BAD_INVITES_BEFORE_BAN = 10
 BAN_SECONDS = 600
-DEFAULT_INVITES = "/var/lib/fn2-server/invites.json"
+DEFAULT_STATE = "/var/lib/fn2-server"
+INFO3, INFO3_R, SEALED_C, SEALED_S = 9, 10, 0x20, 0x21
+CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME = range(0x10, 0x18)
+E_SIGN_IN = 6
+INFO3_SIZE = 96
+KEY_IDLE = 3600.0        # a game key not heard from for this long is forgotten (the game signs in again)
+BAD_SIGN_INS_BEFORE_BAN = 10
 
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"  # no I or O (1 and 0)
 LOBBY_TTL = 15.0         # a host not heard from for this long is gone
@@ -60,6 +105,32 @@ RELAY_BYTES_PER_SEC = 64 * 1024  # each side of a relayed session; a fight sends
 
 def ip4(addr):
     return socket.inet_aton(addr)
+
+
+def put_str(text, limit=100):
+    b = text.encode("utf-8")[:limit]
+    return bytes([len(b)]) + b
+
+
+def get_str(data, at):
+    n = data[at]
+    if at + 1 + n > len(data):
+        raise struct.error("short string")
+    return data[at + 1:at + 1 + n].decode("utf-8", "replace"), at + 1 + n
+
+
+class GameKey:
+    """one game run's key: the shared key, and who signed in with it"""
+
+    def __init__(self, key):
+        self.aead = ChaCha20Poly1305(key)
+        self.account, self.nick, self.role = None, "", 0
+        self.seen = time.monotonic()
+
+    def seal(self, msg):
+        head = MAGIC + bytes([SEALED_S])
+        nonce = secrets.token_bytes(12)
+        return head + nonce + self.aead.encrypt(nonce, msg, head)
 
 
 def norm_invite(code):
@@ -105,15 +176,17 @@ class Invites:
 
 
 class Lobby:
-    def __init__(self, code, addr, nonce, build, local):
+    def __init__(self, code, addr, nonce, build, local, gkey=None):
         self.code, self.addr, self.nonce, self.build, self.local = code, addr, nonce, build, local
+        self.gkey = gkey  # protocol 3: the host's game key (its answers are sealed)
         self.seen = time.monotonic()
         self.session = None
 
 
 class Session:
-    def __init__(self, sid, host, joiner, host_local, joiner_local, host_nonce, join_nonce):
+    def __init__(self, sid, host, joiner, host_local, joiner_local, host_nonce, join_nonce, gkeys=(None, None)):
         self.sid = sid
+        self.gkeys = gkeys
         self.addrs = (host, joiner)
         self.local = (host_local, joiner_local)
         self.nonces = (host_nonce, join_nonce)
@@ -126,14 +199,24 @@ class Session:
         other = 1 - side
         pub_ip, pub_port = self.addrs[other]
         loc_ip, loc_port = self.local[other]
-        return MAGIC + struct.pack("<BIIB4sH4sH", PEER, self.nonces[side], self.sid, side,
-                                   ip4(pub_ip), pub_port, loc_ip, loc_port)
+        fields = struct.pack("<IIB4sH4sH", self.nonces[side], self.sid, side, ip4(pub_ip), pub_port, loc_ip, loc_port)
+        gk = self.gkeys[side]
+        if gk:
+            other_nick = self.gkeys[other].nick if self.gkeys[other] else ""
+            return gk.seal(bytes([PEER]) + fields + put_str(other_nick, 40))
+        return MAGIC + bytes([PEER]) + fields
 
 
 class Server(asyncio.DatagramProtocol):
-    def __init__(self, name, invites):
+    def __init__(self, name, invites, accounts=None, key=None):
         self.name = name.encode("utf-8")[:60]
         self.invites = invites
+        self.accounts = accounts      # protocol 3 (None: protocol 2 only)
+        self.key = key                # the server's X25519 private key
+        self.pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) if key else b""
+        self.gkeys = {}               # client public key -> GameKey
+        self.answers = {}             # (client public, request id) -> [sealed answer or None while working, time]
+        self.worker = concurrent.futures.ThreadPoolExecutor(max_workers=1)  # the accounts file, mail
         self.bad = {}        # ip -> [count of wrong invites, banned until]
         self.lobbies = {}    # code -> Lobby
         self.by_host = {}    # host address -> Lobby
@@ -157,24 +240,37 @@ class Server(asyncio.DatagramProtocol):
         w[1] += 1
         return w[1] > RATE_PER_SEC
 
+    def is_banned(self, ip):
+        bad = self.bad.get(ip)
+        return bad and bad[1] > time.monotonic()
+
+    def count_bad(self, ip, limit):
+        bad = self.bad.setdefault(ip, [0, 0.0])
+        bad[0] += 1
+        if bad[0] >= limit:
+            bad[0], bad[1] = 0, time.monotonic() + BAN_SECONDS
+            logging.info("%s: too many wrong codes, ignored for %d s", ip, BAN_SECONDS)
+
     def datagram_received(self, data, addr):
         if data[:4] != MAGIC:
             return self.relay(data, addr)
-        if len(data) < 17 or self.limited(addr):
+        if len(data) < 9 or self.limited(addr) or self.is_banned(addr[0]):
             return
-        bad = self.bad.get(addr[0])
-        if bad and bad[1] > time.monotonic():
-            return  # too many wrong invite codes: ignored for a while
         kind = data[4]
+        if kind in (INFO3, SEALED_C):
+            if self.accounts is None:
+                return
+            try:
+                return self.on_info3(data, addr) if kind == INFO3 else self.on_sealed(data, addr)
+            except (struct.error, IndexError, ValueError):
+                return  # a short or odd packet
+        if len(data) < 17:
+            return
         nonce = data[5:9]
         who = self.invites.check(data[9:17])
         if who is None:
             if kind != BYE:
-                bad = self.bad.setdefault(addr[0], [0, 0.0])
-                bad[0] += 1
-                if bad[0] >= BAD_INVITES_BEFORE_BAN:
-                    bad[0], bad[1] = 0, time.monotonic() + BAN_SECONDS
-                    logging.info("%s: too many wrong invite codes, ignored for %d s", addr[0], BAN_SECONDS)
+                self.count_bad(addr[0], BAD_INVITES_BEFORE_BAN)
                 self.send(MAGIC + bytes([ERROR]) + nonce + bytes([E_INVITE]), addr)
             return
         body = data[5:9] + data[17:]  # the nonce, then the message's own fields
@@ -196,7 +292,19 @@ class Server(asyncio.DatagramProtocol):
         self.send(MAGIC + struct.pack("<BIHHHB", INFO_R, nonce, PROTOCOL, players, len(self.lobbies), len(self.name))
                   + self.name, addr)
 
-    def on_host(self, body, addr):
+    def error(self, nonce, why, addr, gkey):
+        if gkey:
+            self.send(gkey.seal(struct.pack("<BIB", ERROR, nonce, why)), addr)
+        else:
+            self.send(MAGIC + struct.pack("<BIB", ERROR, nonce, why), addr)
+
+    def hosted(self, lobby, addr):
+        if lobby.gkey:
+            self.send(lobby.gkey.seal(struct.pack("<BI", HOSTED, lobby.nonce) + lobby.code.encode()), addr)
+        else:
+            self.send(MAGIC + struct.pack("<BI", HOSTED, lobby.nonce) + lobby.code.encode(), addr)
+
+    def on_host(self, body, addr, gkey=None):
         nonce, build, lip, lport = struct.unpack_from("<II4sH", body)
         lobby = self.by_host.get(addr)
         if lobby and lobby.nonce == nonce:
@@ -210,31 +318,31 @@ class Server(asyncio.DatagramProtocol):
             if lobby:
                 self.drop_lobby(lobby)
             if sum(1 for a in self.by_host if a[0] == addr[0]) >= MAX_LOBBIES_PER_IP or len(self.lobbies) > 5000:
-                return self.send(MAGIC + struct.pack("<BIB", ERROR, nonce, E_FULL), addr)
+                return self.error(nonce, E_FULL, addr, gkey)
             code = "".join(secrets.choice(CODE_LETTERS) for _ in range(4))
             while code in self.lobbies:
                 code = "".join(secrets.choice(CODE_LETTERS) for _ in range(4))
-            lobby = Lobby(code, addr, nonce, build, (lip, lport))
+            lobby = Lobby(code, addr, nonce, build, (lip, lport), gkey)
             self.lobbies[code] = lobby
             self.by_host[addr] = lobby
-            logging.info("lobby %s hosted by %s:%d", code, *addr)
-        self.send(MAGIC + struct.pack("<BI", HOSTED, nonce) + lobby.code.encode(), addr)
+            logging.info("lobby %s hosted by %s %s:%d", code, gkey.nick if gkey else "", *addr)
+        self.hosted(lobby, addr)
 
-    def on_join(self, body, addr):
+    def on_join(self, body, addr, gkey=None):
         nonce, build, code, lip, lport = struct.unpack_from("<II4s4sH", body)
         code = code.decode("ascii", "replace").upper()
         existing = self.by_addr.get(addr)
         if existing and existing[1] == 1 and existing[0].nonces[1] == nonce:  # our answer was lost
             return self.send(existing[0].peer_msg(1), addr)
         lobby = self.lobbies.get(code)
-        if not lobby or lobby.session:
-            return self.send(MAGIC + struct.pack("<BIB", ERROR, nonce, E_NO_CODE), addr)
+        if not lobby or lobby.session or (lobby.gkey is None) != (gkey is None):
+            return self.error(nonce, E_NO_CODE, addr, gkey)
         if lobby.build != build:
-            return self.send(MAGIC + struct.pack("<BIB", ERROR, nonce, E_VERSION), addr)
+            return self.error(nonce, E_VERSION, addr, gkey)
         if len(self.sessions) >= MAX_SESSIONS:
-            return self.send(MAGIC + struct.pack("<BIB", ERROR, nonce, E_FULL), addr)
+            return self.error(nonce, E_FULL, addr, gkey)
         sid = secrets.randbits(32) | 1
-        s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce)
+        s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce, (lobby.gkey, gkey))
         self.sessions[sid] = s
         self.by_addr[lobby.addr] = (s, 0)
         self.by_addr[addr] = (s, 1)
@@ -251,6 +359,102 @@ class Server(asyncio.DatagramProtocol):
         found = self.by_addr.get(addr)
         if found and (sid == 0 or found[0].sid == sid):
             self.drop_session(found[0])
+
+    # ---- protocol 3
+    def on_info3(self, data, addr):
+        if len(data) < INFO3_SIZE:
+            return
+        (nonce,) = struct.unpack_from("<I", data, 5)
+        players = len(self.by_host) + 2 * len(self.sessions)
+        self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies), 1) + self.pub
+                  + bytes([len(self.name)]) + self.name, addr)
+
+    def on_sealed(self, data, addr):
+        if len(data) < 5 + 32 + 12 + 16 + 5:
+            return
+        cpub = data[5:37]
+        gkey = self.gkeys.get(cpub)
+        if gkey is None:
+            if len(self.gkeys) > 20000:
+                return
+            shared = self.key.exchange(X25519PublicKey.from_public_bytes(cpub))
+            if shared == bytes(32):
+                return
+            key = hashlib.blake2b(b"FN2S key" + cpub + self.pub, key=shared, digest_size=32).digest()
+            gkey = GameKey(key)
+        try:
+            msg = gkey.aead.decrypt(data[37:49], data[49:], data[:5])
+        except Exception:
+            return  # not sealed with our key: dropped without a word
+        self.gkeys[cpub] = gkey
+        gkey.seen = time.monotonic()
+        kind = msg[0]
+        (rid,) = struct.unpack_from("<I", msg, 1)
+        body = msg[5:]
+        if kind in (HOST, JOIN, BYE):
+            if gkey.account is None:
+                return self.error(rid, E_SIGN_IN, addr, gkey)
+            body = msg[1:5] + body  # the request id is the v2 nonce
+            if kind == HOST:
+                return self.on_host(body, addr, gkey)
+            if kind == JOIN:
+                return self.on_join(body, addr, gkey)
+            return self.on_bye(body, addr)
+        if kind not in (CHECK_EMAIL, REGISTER, NEW_CODE, SIGN_IN, RESUME):
+            return
+        done = self.answers.get((cpub, rid))
+        if done:
+            if done[0]:
+                self.send(done[0], addr)  # our answer was lost: the same again
+            return
+        self.answers[(cpub, rid)] = [None, time.monotonic()]
+        asyncio.get_running_loop().create_task(self.account_request(kind, rid, body, cpub, gkey, addr))
+
+    async def account_request(self, kind, rid, body, cpub, gkey, addr):
+        a, ip = self.accounts, addr[0]
+        loop = asyncio.get_running_loop()
+        run = lambda f, *args: loop.run_in_executor(self.worker, f, *args)  # noqa: E731
+        try:
+            if kind == CHECK_EMAIL:
+                email, _ = get_str(body, 0)
+                status, nick = await run(a.check_email, email)
+                answer = struct.pack("<BIB", EMAIL_R, rid, status) + put_str(nick, 40)
+            elif kind in (REGISTER, NEW_CODE):
+                email, at = get_str(body, 0)
+                if kind == REGISTER:
+                    nick, _ = get_str(body, at)
+                    status, wait = await run(a.register, email, nick, ip)
+                else:
+                    status, wait = await run(a.new_code, email)
+                answer = struct.pack("<BIBI", RESULT, rid, status, wait)
+            elif kind == SIGN_IN:
+                email, at = get_str(body, 0)
+                code, at = get_str(body, at)
+                device = body[at:at + 16]
+                status, token, nick, role = await run(a.sign_in, email, code, device, ip)
+                if status in (acc.BAD_CODE, acc.LOCKED):
+                    self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
+                if status == acc.OK:
+                    gkey.account, gkey.nick, gkey.role = await run(a.account_id, email), nick, role
+                answer = struct.pack("<BIB", WELCOME, rid, status) + (token or bytes(16)) + bytes([role]) + put_str(nick, 40)
+            else:  # RESUME
+                token, device = body[:16], body[16:32]
+                if len(token) < 16 or len(device) < 16:
+                    return
+                status, nick, role, aid = await run(a.resume, token, device, ip)
+                if status == acc.OK:
+                    gkey.account, gkey.nick, gkey.role = aid, nick, role
+                answer = struct.pack("<BIB", WELCOME, rid, status) + bytes(16) + bytes([role]) + put_str(nick, 40)
+        except (struct.error, IndexError):
+            self.answers.pop((cpub, rid), None)
+            return
+        except Exception:
+            logging.exception("account request %#x failed", kind)
+            self.answers.pop((cpub, rid), None)
+            return
+        sealed = gkey.seal(answer)
+        self.answers[(cpub, rid)] = [sealed, time.monotonic()]
+        self.send(sealed, addr)
 
     def relay(self, data, addr):
         found = self.by_addr.get(addr)
@@ -293,18 +497,47 @@ class Server(asyncio.DatagramProtocol):
             for s in [s for s in self.sessions.values() if now - s.seen > SESSION_TTL]:
                 self.drop_session(s)
             self.rate = {a: w for a, w in self.rate.items() if now - w[0] < 2}
+            self.gkeys = {k: g for k, g in self.gkeys.items() if now - g.seen < KEY_IDLE}
+            self.answers = {k: v for k, v in self.answers.items() if v[0] is None or now - v[1] < 60}
             self.bad = {ip: b for ip, b in self.bad.items() if b[1] > now or b[0] > 0 and now - b[1] < 3600}
             self.invites.reload()
+
+
+def server_key(state):
+    """the server's X25519 key, made at the first start and kept in the state folder"""
+    path = os.path.join(state, "server_key")
+    try:
+        with open(path, "rb") as f:
+            return X25519PrivateKey.from_private_bytes(f.read(32))
+    except FileNotFoundError:
+        key = X25519PrivateKey.generate()
+        os.makedirs(state, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                      serialization.NoEncryption()))
+        return key
+
+
+def open_accounts(args):
+    return acc.Accounts(os.path.join(args.state, "accounts.db"), server_name=args.name,
+                        support=os.environ.get("FN2_SERVER_SUPPORT", ""),
+                        ip_bits=int(os.environ.get("FN2_SERVER_IP_BITS", "16")))
 
 
 async def serve(args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     invites = Invites(args.invites, args.open)
-    server = Server(args.name, invites)
+    if X25519PrivateKey is None:
+        logging.warning("the cryptography package is missing: protocol 2 (invite codes) only, no accounts")
+        server = Server(args.name, invites)
+    else:
+        server = Server(args.name, invites, open_accounts(args), server_key(args.state))
     loop = asyncio.get_running_loop()
     await loop.create_datagram_endpoint(lambda: server, local_addr=(args.bind, args.port))
-    logging.info("%s: UDP %s:%d, %s", args.name, args.bind, args.port,
-                 "open to everyone" if args.open else "invite codes from " + args.invites)
+    logging.info("%s: UDP %s:%d, protocol 2 %s, protocol 3 %s", args.name, args.bind, args.port,
+                 "open to everyone" if args.open else "invite codes from " + args.invites,
+                 "accounts in " + args.state if server.accounts else "off")
     await server.sweep()
 
 
@@ -333,10 +566,57 @@ def invite_cmd(args):
     os.replace(tmp, args.invites)
 
 
+def account_cmd(args):
+    a = open_accounts(args)
+    roles = {v: k for k, v in acc.ROLE_NAMES.items()}
+    try:
+        if args.action == "list":
+            for email, nick, role, banned, created, seen in a.listing():
+                print("%-16s %-6s %-30s joined %s  seen %s%s" % (
+                    nick, acc.ROLE_NAMES.get(role, role), email, time.strftime("%Y-%m-%d", time.localtime(created)),
+                    time.strftime("%Y-%m-%d %H:%M", time.localtime(seen)) if seen else "never",
+                    "  BANNED: " + banned if banned else ""))
+            return
+        if not args.email:
+            raise ValueError("which account? give its email address")
+        if args.action == "new":
+            if not args.value:
+                raise ValueError("new EMAIL NICKNAME")
+            code = a.make(args.email, args.value, roles.get(args.role or "player", 0))
+            print("made %s; FN code %s (not emailed: give it to them yourself)" % (args.value, acc.show_code(code)))
+        elif args.action == "role":
+            if args.value not in roles:
+                raise ValueError("role: owner, admin or player")
+            a.set(args.email, role=roles[args.value])
+            print("%s is now %s" % (args.email, args.value))
+        elif args.action == "ban":
+            a.set(args.email, banned=args.reason or "banned")
+            print("banned %s" % args.email)
+        elif args.action == "unban":
+            a.set(args.email, banned=None)
+            print("unbanned %s" % args.email)
+        elif args.action == "code":
+            print("new FN code for %s: %s (not emailed; their devices sign in again)" % (
+                args.email, acc.show_code(a.reset_code(args.email))))
+        elif args.action == "remove":
+            a.remove(args.email)
+            print("removed %s" % args.email)
+    except ValueError as e:
+        raise SystemExit(str(e))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--invites", default=os.environ.get("FN2_SERVER_INVITES", DEFAULT_INVITES))
+    state = os.environ.get("FN2_SERVER_STATE", DEFAULT_STATE)
+    ap.add_argument("--state", default=state, help="the folder for the server's key, accounts and invite codes")
+    ap.add_argument("--invites", default=os.environ.get("FN2_SERVER_INVITES"), help="default: invites.json in --state")
     sub = ap.add_subparsers(dest="cmd")
+    ac = sub.add_parser("account", help="player accounts")
+    ac.add_argument("action", choices=["list", "new", "role", "ban", "unban", "code", "remove"])
+    ac.add_argument("email", nargs="?")
+    ac.add_argument("value", nargs="?", help="new: the nickname; role: owner, admin or player")
+    ac.add_argument("--role", help="new: the account's role")
+    ac.add_argument("--reason", help="ban: why")
     inv = sub.add_parser("invite", help="make, list or revoke invite codes")
     inv.add_argument("action", choices=["new", "list", "revoke"])
     inv.add_argument("code", nargs="?")
@@ -347,8 +627,11 @@ def main():
     ap.add_argument("--open", action="store_true", default=os.environ.get("FN2_SERVER_OPEN") == "1",
                     help="no invite codes: anyone may use the server")
     args = ap.parse_args()
+    args.invites = args.invites or os.path.join(args.state, "invites.json")
     if args.cmd == "invite":
         return invite_cmd(args)
+    if args.cmd == "account":
+        return account_cmd(args)
     asyncio.run(serve(args))
 
 

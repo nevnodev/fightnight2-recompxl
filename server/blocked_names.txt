@@ -1,0 +1,24 @@
+# Nicknames containing these are refused (fn2_accounts.py). Letters only; look-alike digits and signs count as the
+# letters they stand for (0 o, 1 i, 3 e, 4 a, 5 s, 7 t, @ a, $ s). "=word" only blocks it as a whole word of the name.
+# Kept to the worst slurs on purpose; add lines as needed (the server reads this file when it starts).
+nigger
+nigga
+niggr
+faggot
+fagot
+kike
+wetback
+beaner
+tranny
+=chink
+=spic
+=spick
+=coon
+=gook
+=fag
+=fags
+=nig
+=nigs
+=raghead
+=towelhead
+=retard
