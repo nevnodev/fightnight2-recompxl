@@ -62,7 +62,8 @@ reader; see [What this fork adds](#what-this-fork-adds).
   haymakers on Space, blocks aimed with the number pad or the arrows, two ways of punching with the mouse (one made
   for trackpads), the mouse pointer in the menus, and typing names straight into the on-screen keyboard. Out of a
   fight only the menus' keys act, so a stray fight key does nothing there. See [Controls](#controls).
-- **A Mac build** (Apple Silicon, drawn with Vulkan), built from source for now.
+- **A Mac build:** `FightNight2.app`, universal (Apple Silicon and Intel), drawn with Vulkan. Like the Windows
+  launcher it holds no game code: it builds it from your own disc at the first start.
 - **A built-in screen reader** for blind and low-vision players: see
   [Accessibility](#accessibility-the-built-in-screen-reader).
 - **Smaller fixes:** saves take well under half the time they did and a one-second freeze at each save is gone; the
@@ -309,7 +310,9 @@ plugged into one console: the host is player 1 (blue corner), the other player i
 - **Your own copy of the game:** the European Xbox release (PAL), title id 45410055, `default.xbe` SHA-1
   `8edb378c6f3d9f984751c0a58060485bda189c76`. An `.iso` image of your disc, or a folder with its files.
 - **Windows 10 or 11, 64 bit**, and a graphics card with Direct3D 12 (Direct3D 11 also works).
-- **Or a Mac:** Apple Silicon (the Intel build is untested), built from source for now (see [Building](#building)).
+- **Or a Mac:** Apple Silicon, or Intel (built but not yet tested), with Xcode's Command Line Tools installed
+  (`xcode-select --install`): the app compiles the game's code from your disc at the first start, in about 23 s on
+  an M1 Max.
 - **Tested on AMD and Intel Arc graphics:** an AMD Radeon RX 7900 XT and an Intel Arc A750. NVIDIA cards are expected
   to work, as nothing here is specific to a vendor, but have not been tested yet: please report how yours runs.
 - **Minimum spec:** any 64 bit processor from the last ten years and a Direct3D 12 graphics card run the game at its
@@ -342,6 +345,11 @@ Files, all under the `FightNight2` folder beside the launcher:
 - `launcher.log`, the launcher's log (send it with any problem)
 
 To remove everything, delete the launcher and its `FightNight2` folder (keep `play\hdd` if you want your saves).
+
+**On a Mac:** download the `FightNight2.app` zip from the release and unzip it. The app is not notarized, so open it
+the first time with right click (or Control-click) > **Open**, then **Open** again. The first start builds the game's code from
+your disc (Xcode's Command Line Tools are needed), and later starts go straight
+to the game. The app holds the runtime only, never the game's code.
 
 ## FAQ
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -410,7 +418,7 @@ For developers.
    game and takes a while. `FightNight2.exe` is in `out\build\release`.
 
 On a Mac (Xcode's command line tools, CMake and the Vulkan SDK): `cmake --preset mac-release`, then
-`cmake --build --preset mac-release --target FightNight2` (a universal build; tested on Apple Silicon).
+`cmake --build --preset mac-release --target FightNight2` (a universal build).
 
 ## Accessibility: the built-in screen reader
 <sup>[(Back to top)](#table-of-contents)</sup>
