@@ -22,6 +22,19 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - Online menus are real game menus (branch online-menus)
+- What changed: the title movie's dead `callGF2` (0x30FE0, 224 bytes) is rewritten to show rows of ours in the
+  title's own stdMenu (`m_mainMenu`): nine debug-trace constants pointed at `$FN2M0..8`, the count and the row to
+  highlight passed in. The sixth title row is NETPLAY: NETPLAY (ONLINE, LAN PLAY), LAN PLAY (host, join), the
+  servers, ONLINE (host, join, admin), ADMIN, the fights, the players and a player's actions are real menus; lists
+  show four items a page with MORE and BACK. QUIT stays on B (the menu draws six rows).
+- Evidence: on a copy against the local test server, every menu drawn on the title's tapes with the game's highlight
+  and sounds; A, B and BACK; six hosted test fights paged 1-4 and 5-6 with their rules read; a new FN code shown and
+  copied from a player's actions; back keeps the row that was picked. Strings passed in from native code crashed
+  `split` and the menu's text lookups (sub_1A3280), hence the movie's own constants.
+- Next: NevEd tries it with NVDA and a controller (E:\recompile\fn2-menus-play); then text entry screens
+  (addresses, codes, names) stay popups unless they need more.
+
 ### 2026-12-13 - Online accounts: email, nickname, FN code; encrypted server messages (protocol 3)
 - Server: `server/fn2_accounts.py` (SQLite, keyed hashes of FN codes and login passes, mail by SMTP or the log, word
   filter `blocked_names.txt`, limits: a registration per address per 5 h, a code email per address per 20 min, a lock
