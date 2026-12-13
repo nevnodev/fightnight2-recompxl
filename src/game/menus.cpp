@@ -155,6 +155,28 @@ const PatchV kLanRules[] = {
 };
 
 // the title menu's popup flow (see the top): goPlayOnline from 0x31590, goOnline's tail, goCareer's body, B's case
+// Real menus for online play (online-menus): callGF2 in the title movie (deprecated, never called; its 224 bytes
+// from 0x30FE0) shows rows of ours in the title menu, the widget that shows the title's own rows (cafeLib stdMenu,
+// up to 9 rows): callGF2(count) does _root_gFM.clearAllItems(); m_mainMenu.m_refFM = _root_gFM; arr = the nine row
+// constants (debug-trace texts pointed at the IDs $FN2M0..8; its title's at $FN2MT, swapped for our texts as they are
+// set: PopupTextSet); arr.length = Number(count); m_mainMenu.show(arr, title); every row's A goes to goOnline
+// (callGF("FEA_InitEasoApt"): LanButton(0), the row asked of gFM.getSelectedIndex()) and is enabled;
+// gFM.selectItem(m_mainMenu.menuItem0). initGUI() puts the title's own rows back. Strings passed in from outside
+// (0x19EDF0's arguments) crash split and the menu's text lookups, so the rows are the movie's own constants.
+constexpr uint32_t kMenuRowItems[9] = {3, 21, 22, 105, 113, 126, 131, 148, 150};
+constexpr uint32_t kMenuTitleItem = 152;
+const PatchV kTitleMenus[] = {
+    {0x30fe0, {0xa2, 0x15, 0x26, 0xa2, 0x16, 0x26},
+     Body({0x59, 0xae, 0x50, 0xb2, 0x51, 0xae, 0x43, 0xa2, 0x53, 0xae, 0x50, 0x4f, 0xa2, 0x08, 0xa2, 0x96, 0xa2, 0x94,
+           0xa2, 0x83, 0xa2, 0x7e, 0xa2, 0x71, 0xa2, 0x69, 0xa2, 0x16, 0xa2, 0x15, 0xa2, 0x03, 0xb5, 0x09, 0x42, 0x3c,
+           0xae, 0x08, 0xa2, 0x0c, 0xae, 0x06, 0x4a, 0x4f, 0xa2, 0x98, 0xae, 0x08, 0xb5, 0x02, 0xae, 0x43, 0xb2, 0x4f,
+           0xa2, 0x0b, 0x59, 0x3c, 0xae, 0x0b, 0xb5, 0x09, 0x48, 0x12, 0x9d, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00,
+           0xae, 0x89, 0xae, 0x2c, 0xaf, 0x57, 0xb5, 0x02, 0xae, 0x43, 0xa2, 0x54, 0xae, 0x0b, 0x47, 0x4e, 0xb2, 0x3a,
+           0x59, 0xae, 0x43, 0xa2, 0x54, 0xae, 0x0b, 0x47, 0x4e, 0xb2, 0x55, 0xa2, 0x0b, 0xae, 0x0b, 0x50, 0x1d, 0x99,
+           0xca, 0xff, 0xff, 0xff, 0xae, 0x43, 0xaf, 0x58, 0x5a, 0xae, 0x2f, 0xb2, 0x63, 0x76, 0x3e},
+          224)},
+};
+
 const PatchV kTitleLan[] = {
     {0x31590, {0xae, 0x1f, 0xa2, 0x20, 0x49, 0x12, 0x9d},
      [] {
@@ -277,7 +299,10 @@ void Edit(uint32_t big, uint32_t size) {
     }
     if (apt && apt_size == 205613 && cst) {
         if (Apply(apt, kTitleMenu, std::size(kTitleMenu), "the title menu") &&
-            ApplyV(apt, kTitleLan, std::size(kTitleLan), "the title menu's popups")) {
+            ApplyV(apt, kTitleLan, std::size(kTitleLan), "the title menu's popups") &&
+            ApplyV(apt, kTitleMenus, std::size(kTitleMenus), "the title menu's online menus")) {
+            for (int i = 0; i < 9; i++) PointText(cst, kMenuRowItems[i], "$FN2M" + std::to_string(i));
+            PointText(cst, kMenuTitleItem, "$FN2MT");
             ReplaceText(cst, cst_size, "NO HARDWARE", "goCareer");
             ReplaceText(cst, cst_size, "XXXXXXXXXXXXX career XXXXXXXXXXXXXXXX", "FN2_QUIT");
             PointText(cst, kRowItem, "$FN2LAN");  // an ID, so the menu reader hears it too (PopupTextSet)
@@ -399,6 +424,13 @@ std::string g_new_name;          // the server's new name, while the owner types
 // the online menus' back stack: the menu screens shown on the way here (B and BACK go to the one before)
 std::vector<Pop> g_trail;
 size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: the item it was on
+// real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
+enum class Act { Host, Join, Admin, Players, Server, Back };
+bool g_menu_shown = false;               // the title menu shows our rows
+Pop g_present = Pop::None;               // to show at the next tick (a real menu, or a popup after one)
+std::atomic<bool> g_pick{false};         // A on one of our rows: which one, asked at the next tick
+std::vector<std::pair<std::string, Act>> g_menu_rows;
+std::string g_menu_title;
 std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
@@ -579,6 +611,8 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
            (copied ? "IT'S COPIED: PASTE IT INTO A MESSAGE TO THEM." : "WRITE IT DOWN FOR THEM.") +
            " THEY SIGN IN WITH THEIR EMAIL AND THIS CODE.";
 }
+// the screens shown as real menus
+bool IsReal(Pop p) { return p == Pop::Online || p == Pop::Admin; }
 bool IsMenu(Pop p) {
     return p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
            p == Pop::PlayerAct || p == Pop::Fights;
@@ -601,6 +635,97 @@ Pop Back() {
     if (to == Pop::Players) return g_keep_player = g_player, AskPlayers(g_players_first);
     if (to == Pop::Fights) return g_keep_fight = g_fight, AskList(g_fights_first);
     return to;
+}
+std::string Upper(std::string s);
+// a real menu's rows and title; what is said as it opens
+std::string MenuRows(Pop p) {
+    g_menu_rows.clear();
+    std::string say;
+    if (p == Pop::Online) {
+        g_menu_title = Upper(g_server_name.empty() ? g_server_addr : g_server_name);
+        g_menu_rows = {{"HOST A FIGHT", Act::Host}, {"JOIN A FIGHT", Act::Join}};
+        if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
+        g_menu_rows.push_back({"BACK", Act::Back});
+        if (std::getenv("FN2_MENU_ROWS"))  // testing: as many rows as the menu draws
+            while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
+                g_menu_rows.push_back({"ROW " + std::to_string(g_menu_rows.size() + 1), Act::Back});
+        say = (g_nick.empty() ? std::string() : "Signed in as " + g_nick + (g_role == 2 ? ", owner" : g_role == 1 ? ", admin" : "") + ". ") +
+              g_menu_title + ". " + std::to_string(g_server_players) + (g_server_players == 1 ? " player" : " players") + " on it." +
+              (g_welcome.empty() ? std::string() : " The server says: " + g_welcome);
+        g_welcome.clear();
+    } else if (p == Pop::Admin) {
+        g_menu_title = "ADMIN";
+        g_menu_rows = {{"PLAYERS", Act::Players}};
+        if (g_role == 2) g_menu_rows.push_back({"SERVER SETTINGS", Act::Server});
+        g_menu_rows.push_back({"BACK", Act::Back});
+    }
+    return say;
+}
+Pop AskList(int first);
+// A on a real menu's row
+Pop MenuPick(int row) {
+    if (row < 0 || row >= int(g_menu_rows.size())) return g_up;
+    switch (g_menu_rows[size_t(row)].second) {
+    case Act::Host:
+        net::OnlineStop();
+        g_online = true;
+        LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
+        return Pop::None;
+    case Act::Join: net::OnlineStop(); return AskList(0);
+    case Act::Admin: return Pop::Admin;
+    case Act::Players: return AskPlayers(0);
+    case Act::Server: g_entry = g_server_name; return Pop::EnterServerName;
+    case Act::Back: break;
+    }
+    if (g_up == Pop::Online) net::OnlineStop();
+    return Back();
+}
+// ActionScript by name: fn in the object at path, string arguments (up to 4); its result as text
+std::string AskAS(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args) {
+    static uint32_t buf = 0;
+    constexpr uint32_t kSlot = 1024, kOut = 6 * kSlot, kOutSize = 256;
+    if (!buf) buf = mem::AllocSystem(kOut + kOutSize);
+    char* host = static_cast<char*>(kernel::HostPtr(buf));
+    auto put = [&](int slot, const char* s) {
+        std::snprintf(host + slot * kSlot, kSlot, "%s", s);
+        return buf + uint32_t(slot) * kSlot;
+    };
+    std::memset(host + kOut, 0, kOutSize);
+    uint32_t a[8] = {put(0, fn), buf + kOut, put(1, path), uint32_t(args.size())};
+    int n = 4;
+    for (const char* s : args) {
+        if (n - 4 >= 4) break;
+        a[n] = put(n - 2, s);
+        n++;
+    }
+    kernel::CallGuest(ctx, 0x19EDF0, a, size_t(n));
+    host[kOut + kOutSize - 1] = 0;
+    return std::string(host + kOut);
+}
+// show p: a real menu in the title menu, else (the title's own rows back first) the popup, or nothing
+void Present(X86Context& ctx, Pop p) {
+    if (IsReal(p)) {
+        const std::string say = MenuRows(p);
+        g_up = p;
+        Track(p);
+        g_entry_up = false;
+        g_menu_shown = true;
+        if (!say.empty()) Speak(say.c_str());
+        AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str()});
+        return;
+    }
+    if (g_menu_shown) {
+        g_menu_shown = false;
+        AskAS(ctx, "initGUI", "_root.gMainScreen", {});
+    }
+    if (p == Pop::None) {
+        g_up = Pop::None;
+        Track(p);
+        return;
+    }
+    g_chosen = true;
+    g_next = p;
+    AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
 }
 Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
@@ -885,6 +1010,12 @@ void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
     g_chosen = true;
     g_entry_up = false;
+    if (g_menu_shown && IsReal(g_up)) {  // a real menu: A on a row (which one: the next tick), else back
+        g_back = false;
+        if (button == 0) g_pick = true, g_next = Pop::None;
+        else g_next = Back();
+        return;
+    }
     if (button == 1 && IsMenu(g_up) && g_back.exchange(false)) button = 2;  // the popup took B as its second button
     if (button == 2) {  // B on a menu: back
         g_next = Back();
@@ -1127,10 +1258,15 @@ void LanButton(int button) {
 // goPlayOnline: true shows the popup, its texts set here
 bool LanPopup() {
     if (Screen() != "MAINMENU" || !g_title_const) return false;
+    if (g_pick) return false;  // a row picked: answered at the next tick
     const Pop what = g_chosen ? g_next : Pop::Choice;
     g_chosen = false;
     g_next = Pop::None;
     if (what == Pop::None || net::LanLinked()) return false;
+    if (IsReal(what) || g_menu_shown) {  // a real menu, or a popup after one: at the next tick (Present)
+        g_present = what;
+        return false;
+    }
     const char *title = "LAN PLAY", *b0 = "", *b1 = "";
     std::string text;
     switch (what) {
@@ -1328,8 +1464,17 @@ void LanPopupTick(X86Context& ctx) {
         std::lock_guard<std::mutex> hold(g_keys_lock);
         keys.swap(g_keys);
     }
+    if (g_pick.exchange(false)) {  // A on a real menu's row
+        const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
+        return Present(ctx, MenuPick(row));
+    }
+    if (g_present != Pop::None) {
+        const Pop p = g_present;
+        g_present = Pop::None;
+        return Present(ctx, p);
+    }
     int press = -1;
-    if (g_back.exchange(false) && IsMenu(g_up)) press = 2;
+    if (g_back.exchange(false) && IsMenu(g_up) && !g_menu_shown) press = 2;  // (a real menu's B comes through goCareer)
     for (uint8_t k : keys) {
         if (press >= 0) break;
         if (!Entering()) break;
@@ -1407,6 +1552,13 @@ uint32_t PopupTextSet(uint32_t obj, const char* id) {
     if (ours) {
         const uint32_t own = kernel::R32(obj + 0x54);
         kernel::W32(obj + 0x54, OurText(ours));
+        return own;
+    }
+    if (!std::strncmp(id, "$FN2M", 5) && (!std::strcmp(id + 5, "T") || (id[5] >= '0' && id[5] <= '8' && !id[6]))) {
+        const size_t i = size_t(id[5] - '0');
+        const std::string text = id[5] == 'T' ? g_menu_title : i < g_menu_rows.size() ? g_menu_rows[i].first : std::string();
+        const uint32_t own = kernel::R32(obj + 0x54);
+        kernel::W32(obj + 0x54, OurText(text));
         return own;
     }
     if (std::strncmp(id, "$FN2POP", 7) || id[7] < '0' || id[7] > '3' || id[8]) return 0;
