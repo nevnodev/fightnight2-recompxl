@@ -22,6 +22,20 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-13 - Online accounts: email, nickname, FN code; encrypted server messages (protocol 3)
+- Server: `server/fn2_accounts.py` (SQLite, keyed hashes of FN codes and login passes, mail by SMTP or the log, word
+  filter `blocked_names.txt`, limits: a registration per address per 5 h, a code email per address per 20 min, a lock
+  after 8 wrong codes), `fn2-account` for the owner (list, new, role, ban, unban, code, remove). Protocol 3 seals each
+  message (X25519, keyed BLAKE2b-256, ChaCha20-Poly1305); protocol 2 (invite codes) still served.
+- Game: `src/game/crypto.cpp` (Monocypher 4.0.2 in `src/game/monocypher`), netplay INFO3 / sealed messages /
+  OnlineAsk, menus popups for the email, a new player's nickname, the FN code (empty: a new code by email); a saved
+  login pass signs in at once unless the device ID (`device_id.txt`) or the /16 changed. servers.txt has six columns.
+- Evidence: `server/test_server.py` ALL OK; the game's sealing opened by the server's library (same key, same tag);
+  two copies against a local server: registered, signed in with the emailed code, hosted and joined (linked
+  directly, each said the other's nickname), a restart signed in by itself, a new device ID asked for the code, the
+  lost-code popup gave the 20-minute message.
+- Next: deploy to the VPS with NevEd's OK, Gmail app password in /etc/fn2-server-mail.env, the owner's admin menu.
+
 ### 2026-12-13 - Online play: a server of the player's choosing, invite codes, lobby codes, hole punching, relay
 - server/fn2_server.py: one Python file (stdlib only), UDP 41960. A host gets a four-letter code, a joiner sends it,
   the server tells each the other's public and local address; the games call each other directly, else through the
