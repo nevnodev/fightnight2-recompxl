@@ -698,6 +698,10 @@ static volatile ULONGLONG g_own_until;
 // menus.cpp: one of our popups is about to show; the same question asked again is read again
 void MenuPopupShown() { g_last_loose[0] = 0; }
 
+// menus.cpp: the next screen is only passed through (GAME MODES' NETPLAY opens at the title): its name is not read
+static volatile LONG g_mute_screen;
+void MenuMuteNextScreen(const char* id) { InterlockedExchange(&g_mute_screen, !lstrcmpA(id, "MAINMENU") ? 1 : 0); }
+
 void MenuOwnShown(const char* focus) {
     EnterCriticalSection(&g_lock);
     Copy(g_focus, focus);
@@ -1001,7 +1005,7 @@ void MenuOnCommand(const char* cmd) {
             if (!lstrcmpA(kDescRows[k].screen, id)) g_desc_screen = 1;
         g_scr_ids_n = 0;
         g_labels_n = 0;
-        g_screen_spoken = 0;
+        g_screen_spoken = InterlockedExchange(&g_mute_screen, 0) && !lstrcmpA(id, "MAINMENU");
         g_scr_info[0] = 0;
         g_sched_money_n = g_sched_acct = 0;
         g_last_loose[0] = 0;

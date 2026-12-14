@@ -64,7 +64,8 @@ bool LanLinked();
 }
 extern void Speak(const char* utf8);  // access.cpp: said through the screen reader, and logged
 extern void MenuOwnShown(const char* focus);
-extern void MenuPopupShown();                 // access_menu.cpp: a popup of ours is about to show  // access_menu.cpp: our menu is about to show and says itself
+extern void MenuPopupShown();
+extern void MenuMuteNextScreen(const char* id);  // access_menu.cpp: the title's name not read as NETPLAY opens there                 // access_menu.cpp: a popup of ours is about to show  // access_menu.cpp: our menu is about to show and says itself
 
 namespace {
 uint32_t BE(uint32_t va) {
@@ -1682,6 +1683,8 @@ void GameModesTick(X86Context& ctx) {
         wait = 0;
         if (g_modes_a.exchange(false) && AskAS(ctx, "getSelectedIndex", "_root.gFM", {}) == "3" && !g_press_b) {
             LOGR("fn2: GAME MODES: NETPLAY");
+            Speak("NETPLAY");
+            MenuMuteNextScreen("MAINMENU");
             g_netplay_open = true;
             g_from_modes = true;
             g_press_b = 6;
