@@ -4,6 +4,8 @@
 // Bytecode offsets are the file's (.local/apt/aptdis.py disassembles them): Flash AVM1 with EA's opcodes; a branch's
 // offset counts from the end of the instruction, its 4 bytes aligned.
 //
+// Now: the sixth row reads QUIT GAME (goPlayOnline with no button before it asks the quit question), and NETPLAY is
+// GAME MODES' fourth row (GameModesRow below), which opens the NETPLAY menu at the title. What follows is the history.
 // LAN PLAY and Quit Game (the title menu, screensfe/mainmenu.apt): the PAL menu has five rows ($1000 $1001 $1003 $1004
 // $1005); the widget takes six (NTSC's third is Play Online; a seventh is not drawn or reached). The demo's row "$8"
 // becomes the sixth row, its text pointed at "LAN PLAY / QUIT" (a popup: LAN PLAY or QUIT GAME); its input goes to goPlayOnline, as the GameCube's mapping has it (PAL maps none: its GC test
@@ -61,7 +63,8 @@ bool LanLinked();
 }
 }
 extern void Speak(const char* utf8);  // access.cpp: said through the screen reader, and logged
-extern void MenuOwnShown(const char* focus);  // access_menu.cpp: our menu is about to show and says itself
+extern void MenuOwnShown(const char* focus);
+extern void MenuPopupShown();                 // access_menu.cpp: a popup of ours is about to show  // access_menu.cpp: our menu is about to show and says itself
 
 namespace {
 uint32_t BE(uint32_t va) {
@@ -270,12 +273,27 @@ void PopupText(int i, const std::string& text) {
     kernel::G<uint8_t>(g_popup_text[i] + uint32_t(n)) = 0;
 }
 
+// GAME MODES (screensfe/gamemodes.apt, file size 135136): a fourth row, NETPLAY. Its rows are the Menu Editor clip's
+// load script (0x20D90): m_arrItems = [] and then three SetMembers ($4703 $4701 $4704). Those 24 bytes from 0x20DA1 are
+// now m_arrItems = [$4703, $4701, $4704, "$FN2NET"] by InitArray, the new ID a PushString whose operand (an offset
+// from the file, as the file's own) points at a string of ours; a branch skips the rest (Pop). The menu draws nine.
+// A on it is ours (GameModesTick): B is pressed for the player, and at the title the NETPLAY menu opens.
+bool GameModesRow(uint32_t apt) {
+    const uint32_t ptr = OurText("$FN2NET") - apt;
+    const PatchV p[] = {{0x20da1,
+                         {0xa2, 0x02, 0x59, 0x42, 0x1d, 0xae, 0x02, 0x59, 0xa2, 0x03, 0x4f, 0xae, 0x02, 0x5a, 0xa2, 0x04, 0x4f,
+                          0xae, 0x02, 0xb5, 0x02, 0xa2, 0x05, 0x4f},
+                         {0xa2, 0x02, 0xa1, uint8_t(ptr), uint8_t(ptr >> 8), uint8_t(ptr >> 16), uint8_t(ptr >> 24), 0xa2, 0x05,
+                          0xa2, 0x04, 0xa2, 0x03, 0xb5, 0x04, 0x42, 0x1d, 0x99, 0x00, 0x01, 0x00, 0x00, 0x00, 0x17}}};
+    return ApplyV(apt, p, 1, "GAME MODES");
+}
+
 void Edit(uint32_t big, uint32_t size) {
     if (size < 16 || kernel::R32(big) != 0x46474942) return;  // "BIGF"
     const uint32_t count = BE(big + 8);
     uint32_t e = big + 16;
     uint32_t settings = 0, apt = 0, apt_size = 0, cst = 0, cst_size = 0, opt = 0, opt_size = 0, opt_cst = 0, opt_cst_size = 0;
-    uint32_t vkb = 0, vkb_size = 0, vkb_cst = 0, vkb_cst_size = 0, set_apt = 0, set_apt_size = 0;
+    uint32_t vkb = 0, vkb_size = 0, vkb_cst = 0, vkb_cst_size = 0, set_apt = 0, set_apt_size = 0, gm = 0, gm_size = 0;
     for (uint32_t i = 0; i < count && i < 64; i++) {
         const uint32_t off = BE(e), len = BE(e + 4);
         const std::string name = kernel::ReadCString(e + 8, 64);
@@ -289,6 +307,7 @@ void Edit(uint32_t big, uint32_t size) {
         if (name == "settings.const") settings = big + off;
         if (name == "settings.apt") set_apt = big + off, set_apt_size = len;
         if (name == "stdVirKB.apt") vkb = big + off, vkb_size = len;
+        if (name == "gamemodes.apt") gm = big + off, gm_size = len;
         if (name == "stdVirKB.const") vkb_cst = big + off, vkb_cst_size = len;
     }
     if (vkb && vkb_size == 27313 && vkb_cst && ApplyV(vkb, kVirKB, std::size(kVirKB), "the on-screen keyboard")) {
@@ -318,6 +337,7 @@ void Edit(uint32_t big, uint32_t size) {
             LOGR("fn2: the title menu has LAN PLAY, and Quit Game on B");
         }
     }
+    if (gm && gm_size == 135136 && GameModesRow(gm)) LOGR("fn2: GAME MODES has NETPLAY");
     if (settings) fn2::PcPageLoaded(settings);
     if (set_apt && set_apt_size == 46005 && settings && fn2::LanRulesOpening() &&
         ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen")) {
@@ -440,12 +460,18 @@ struct Row {
 };
 bool g_menu_shown = false;               // the title menu shows our rows
 Pop g_present = Pop::None;               // to show at the next tick (a real menu, or a popup after one)
+std::atomic<bool> g_netplay_open{false};  // goPlayOnline opens NETPLAY (from GAME MODES), not the quit question
+std::atomic<bool> g_modes_a{false};       // A on GAME MODES: which row, asked at the next tick
+std::atomic<int> g_press_b{0};            // pad polls left to hold B for the player (GAME MODES back to the title)
+std::atomic<bool> g_from_modes{false};    // NETPLAY came from GAME MODES: its back goes there
 std::atomic<bool> g_pick{false};         // A on one of our rows: which one, asked at the next tick
 std::vector<Row> g_menu_rows;
 constexpr size_t kMenuMax = 6;           // the rows the title menu draws (its tapes)
 size_t g_servers_view = 0, g_fights_view = 0, g_players_view = 0;  // the first item a list's page shows
 std::map<Pop, int> g_menu_row;           // the row last picked on each menu: highlighted again on the way back
 std::string g_menu_title;
+std::atomic<bool> g_popup_b{false};  // B on a question popup (the popup takes none of its own once A opened it)
+std::atomic<bool> g_swallow{false};  // the game's own B came after ours: its goPlayOnline is for nothing
 std::chrono::steady_clock::time_point g_backed;  // when B last went back from the tick: the popup's own B after it is the same press
 std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
 std::atomic<bool> g_close{false};
@@ -887,7 +913,9 @@ void Present(X86Context& ctx, Pop p) {
     }
     if (p == Pop::None) {
         g_up = Pop::None;
+        g_chosen = false;  // a row's A (LanButton) left it set: the next goPlayOnline is QUIT GAME's
         Track(p);
+        if (g_from_modes.exchange(false)) AskAS(ctx, "goGameModes", "_root.gMainScreen", {});  // NETPLAY's back: GAME MODES
         return;
     }
     g_chosen = true;
@@ -1129,7 +1157,19 @@ void Cycle(int dir) {
 void LanPopupPad(input::Pad& pad) {
     static uint16_t was = 0;
     static bool b_held = false;
+    static bool modes_a = false;
+    if (g_press_b > 0) {
+        g_press_b--;
+        pad.buttons = 0;
+        std::memset(pad.analog, 0, sizeof pad.analog);
+        if (g_press_b > 2) pad.analog[1] = 255;  // held a few polls, then let go
+        return;
+    }
+    const bool a_now = pad.analog[0] > 128;
+    if (a_now && !modes_a && Screen() == "GAMEMODES") g_modes_a = true;
+    modes_a = a_now;
     if (pad.analog[1] > 128 && !b_held && IsMenu(g_up)) g_back = true;
+    if (pad.analog[1] > 128 && !b_held && g_up != Pop::None && !IsMenu(g_up) && !IsReal(g_up) && !g_entry_up) g_popup_b = true;
     b_held = pad.analog[1] > 128;
     if (!g_entry_up) {
         was = pad.buttons;
@@ -1182,7 +1222,10 @@ bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
     LOGR("fn2: menus: button %d on %d (menu %d, back %d)", button, int(g_up), int(g_menu_shown), int(g_back.load()));
-    if (button == 1 && std::chrono::steady_clock::now() - g_backed < std::chrono::milliseconds(600)) return;
+    if (button == 1 && std::chrono::steady_clock::now() - g_backed < std::chrono::milliseconds(600)) {
+        g_swallow = true;
+        return;
+    }
     g_chosen = true;
     g_entry_up = false;
     if (g_menu_shown && IsReal(g_up)) {  // a real menu: A on a row (which one: the next tick), else back
@@ -1431,7 +1474,8 @@ void LanButton(int button) {
 bool LanPopup() {
     if (Screen() != "MAINMENU" || !g_title_const) return false;
     if (g_pick) return false;  // a row picked: answered at the next tick
-    const Pop what = g_chosen ? g_next : Pop::Choice;
+    if (g_swallow.exchange(false)) return false;
+    const Pop what = g_chosen ? g_next : g_netplay_open.exchange(false) ? Pop::Choice : Pop::Quit;  // QUIT GAME's row
     g_chosen = false;
     g_next = Pop::None;
     if (what == Pop::None && g_rows_hidden) g_close = true;  // after a popup over our menu: the title's rows back
@@ -1625,12 +1669,38 @@ bool LanPopup() {
     Track(what);
     g_entry_up = IsEntry(what);
     g_dirty = false;
+    MenuPopupShown();
     return true;
 }
 
 // each title-menu frame with no session (lan_rules.cpp's tick): the typed keys, the server's answers, and the popup
 // shown again when its text changed
+// GAME MODES' NETPLAY row: B for the player (the screen's own way back), then NETPLAY opens at the title
+void GameModesTick(X86Context& ctx) {
+    static int wait = 0;
+    if (Screen() == "GAMEMODES") {
+        wait = 0;
+        if (g_modes_a.exchange(false) && AskAS(ctx, "getSelectedIndex", "_root.gFM", {}) == "3" && !g_press_b) {
+            LOGR("fn2: GAME MODES: NETPLAY");
+            g_netplay_open = true;
+            g_from_modes = true;
+            g_press_b = 6;
+        }
+        return;
+    }
+    g_modes_a = false;
+    if (Screen() != "MAINMENU") {
+        g_netplay_open = g_from_modes = false;
+        return;
+    }
+    if (!g_netplay_open) return;
+    if (++wait < 20) return;  // the title menu settled first
+    wait = 0;
+    LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
+}
+
 void LanPopupTick(X86Context& ctx) {
+    GameModesTick(ctx);
     if (Screen() != "MAINMENU") return;
     std::deque<uint8_t> keys;
     {
@@ -1654,7 +1724,9 @@ void LanPopupTick(X86Context& ctx) {
         return Present(ctx, p);
     }
     int press = -1;
-    if (g_back.exchange(false) && IsMenu(g_up) && !g_menu_shown) press = 2;  // (a real menu's B comes through goCareer)
+    if (g_back.exchange(false) && IsMenu(g_up) && !g_menu_shown) press = 2;
+    const bool popup_b = g_popup_b.exchange(false) && g_up != Pop::None && !IsMenu(g_up) && !IsReal(g_up) && !g_entry_up;
+    if (popup_b) press = 1;  // its second button  // (a real menu's B comes through goCareer)
     for (uint8_t k : keys) {
         if (press >= 0) break;
         if (!Entering()) break;
@@ -1673,6 +1745,7 @@ void LanPopupTick(X86Context& ctx) {
         LanCallAS(ctx, "close", "_root.gStdPopup");
         if (press == 2) g_backed = std::chrono::steady_clock::now();
         LanButton(press);
+        if (popup_b) g_backed = std::chrono::steady_clock::now();  // the game's B, if it takes it too
         LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
         return;
     }
@@ -1725,7 +1798,8 @@ void LanPopupTick(X86Context& ctx) {
 // items are the IDs $FN2POP0..3, swapped for our buffers for the call, so each popup shows the texts LanPopup wrote.
 // Returns the field's own string, to put back after the call (0: not ours).
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
-    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "NETPLAY"  // the sixth title row
+    const char* ours = !std::strcmp(id, "$FN2LAN")   ? "QUIT GAME"  // the sixth title row
+                       : !std::strcmp(id, "$FN2NET") ? "NETPLAY"    // GAME MODES' fourth row
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"

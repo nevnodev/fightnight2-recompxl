@@ -695,6 +695,9 @@ void MenuInit(void) { InitializeCriticalSection(&g_lock); }
 // a real menu of menus.cpp's (its rows' IDs $FN2M0..8, its title's $FN2MT) is being shown: what was being collected is
 // dropped and its first draw is left alone (menus.cpp says the menu); its moves are read like any menu's
 static volatile ULONGLONG g_own_until;
+// menus.cpp: one of our popups is about to show; the same question asked again is read again
+void MenuPopupShown() { g_last_loose[0] = 0; }
+
 void MenuOwnShown(const char* focus) {
     EnterCriticalSection(&g_lock);
     Copy(g_focus, focus);

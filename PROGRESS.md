@@ -22,6 +22,23 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-14 - NETPLAY moves to GAME MODES; the sixth title row is QUIT GAME (branch online-menus)
+- Why: NevEd wants the title close to stock. A seventh title row was ruled out: the title's m_mnMenu has six placed
+  tapes (menuItem0-5) and six text fields, with MAX_ITEMS 6 and per-row positions (m_itemY_0..5, m_textY_0..5) in its
+  own movie; a runtime copy (duplicateMovieClip) would also need a new EditText, which cannot be copied.
+- What changed: GAME MODES (gamemodes.apt, 135136 bytes) uses cafeLib's nine-row menu; its rows are the Menu
+  Editor clip's load script. 24 bytes at 0x20DA1 now build m_arrItems by InitArray with a fourth ID, `$FN2NET`
+  (a PushString whose operand points at a string of ours, relative to the file), shown as NETPLAY. A there: B is held
+  for the player (the screen's own way back), and at the title goPlayOnline opens the NETPLAY menu; its BACK
+  (or B) returns to GAME MODES (goGameModes). The title's sixth row reads QUIT GAME and asks the quit question.
+- Fixes found on the way: a row's A left `g_chosen` set, which ate the next goPlayOnline (cleared when the title rows
+  come back); B on a question popup opened by A did nothing (the popup takes no B of its own): our tick now answers
+  its second button, and the game's own B after it is swallowed; the reader repeats a question asked again.
+- Evidence: copy A with the pad file: GAME MODES shows NETPLAY under MY GYM (screenshot); NETPLAY, ONLINE, the
+  server, sign-in and the welcome read, then B three times back to GAME MODES; QUIT GAME asks, B says NO, from a
+  fresh start and after a NETPLAY round trip.
+- Next: NevEd tries it with NVDA and a controller.
+
 ### 2026-12-13 - Online menus are real game menus (branch online-menus)
 - What changed: the title movie's dead `callGF2` (0x30FE0, 224 bytes) is rewritten to show rows of ours in the
   title's own stdMenu (`m_mainMenu`): nine debug-trace constants pointed at `$FN2M0..8`, the count and the row to
