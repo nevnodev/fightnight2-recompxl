@@ -391,7 +391,7 @@ void Random(void* out, size_t n);
 namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
-                 JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome };
+                 JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
 enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
@@ -422,13 +422,14 @@ std::vector<Player> g_players;
 size_t g_player = 0;
 int g_players_total = 0, g_players_first = 0;
 int g_act = 0;                   // the action shown (PlayerActions)
-std::string g_new_name;          // the server's new name, while the owner types its welcome
+std::string g_new_name, g_new_welcome;  // what the owner sent (SET_SERVER; empty: unchanged)
+std::string g_server_welcome;   // the server's welcome message, as it was at sign-in or last set
 // the online menus' back stack: the menu screens shown on the way here (B and BACK go to the one before)
 std::vector<Pop> g_trail;
 size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: the item it was on
 // real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
 enum class Act {
-    Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back,
+    Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
     UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo
 };
 struct Row {
@@ -447,7 +448,9 @@ std::map<Pop, int> g_menu_row;           // the row last picked on each menu: hi
 std::string g_menu_title;
 std::chrono::steady_clock::time_point g_backed;  // when B last went back from the tick: the popup's own B after it is the same press
 std::atomic<bool> g_back{false};  // B (or Escape) pressed on a menu screen: back (the popup itself ignores it)
-std::atomic<bool> g_close{false};  // a real menu's back to the title: its rows put back at the next tick
+std::atomic<bool> g_close{false};
+std::atomic<bool> g_moved{false};
+bool g_rows_hidden = false;        // a popup is over our menu, whose rows are hidden: the title's are put back after it  // the cursor moved on our menu: the row reached is said at the next tick  // a real menu's back to the title: its rows put back at the next tick
 int g_server_players = 0;
 std::string g_entry;            // the text being typed (an address or a code)
 std::string g_message;          // Pop::Message's text
@@ -631,11 +634,11 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
 // the screens shown as real menus
 bool IsReal(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::Admin ||
-           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct;
+           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct || p == Pop::ServerSet;
 }
 bool IsMenu(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
-           p == Pop::PlayerAct || p == Pop::Fights;
+           p == Pop::PlayerAct || p == Pop::Fights || p == Pop::ServerSet;
 }
 // a popup shown: a menu screen joins the trail (one already on it: back to it, the rest dropped)
 void Track(Pop p) {
@@ -746,6 +749,12 @@ std::string MenuRows(Pop p) {
             g_menu_rows.push_back({label, Act::PlayerDo, int(i), acts[i].second});
         }
         g_menu_rows.push_back({"BACK", Act::Back});
+    } else if (p == Pop::ServerSet) {
+        g_menu_title = "SERVER SETTINGS";
+        g_menu_rows = {{"NAME", Act::EditName, 0, "NAME: " + g_server_name},
+                       {"WELCOME MESSAGE", Act::EditWelcome, 0,
+                        "WELCOME MESSAGE: " + (g_server_welcome.empty() ? std::string("NONE") : g_server_welcome)},
+                       {"BACK", Act::Back}};
     } else if (p == Pop::Admin) {
         g_menu_title = "ADMIN";
         g_menu_rows = {{"PLAYERS", Act::Players}};
@@ -775,7 +784,9 @@ Pop MenuPick(int row) {
     case Act::Join: net::OnlineStop(); return AskList(0);
     case Act::Admin: return Pop::Admin;
     case Act::Players: return AskPlayers(0);
-    case Act::Server: g_entry = g_server_name; return Pop::EnterServerName;
+    case Act::Server: return Pop::ServerSet;
+    case Act::EditName: g_entry = g_server_name; return Pop::EnterServerName;
+    case Act::EditWelcome: g_entry = g_server_welcome; return Pop::EnterWelcome;
     case Act::UseServer: {
         if (size_t(r.arg) >= g_servers.size()) return Pop::Servers;
         const Server& sv = g_servers[size_t(r.arg)];
@@ -857,15 +868,22 @@ void Present(X86Context& ctx, Pop p) {
         Track(p);
         g_entry_up = false;
         g_menu_shown = true;
+        g_rows_hidden = false;
         const std::string first = g_menu_rows[row].say.empty() ? g_menu_rows[row].text : g_menu_rows[row].say;
         MenuOwnShown(first.c_str());
         AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str(), std::to_string(row).c_str()});
         Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + first).c_str());
         return;
     }
-    if (g_menu_shown) {
+    if (p == Pop::None) {  // the title's own rows back
+        if (g_menu_shown || g_rows_hidden) AskAS(ctx, "initGUI", "_root.gMainScreen", {});
+        g_menu_shown = g_rows_hidden = false;
+    } else if (g_menu_shown) {  // a popup over our menu: its rows hidden, not the title's put back (read with the popup)
         g_menu_shown = false;
-        AskAS(ctx, "initGUI", "_root.gMainScreen", {});
+        g_rows_hidden = true;
+        g_menu_rows.clear();
+        MenuOwnShown("");
+        AskAS(ctx, "callGF2", "_root.gMainScreen", {"0", "0"});
     }
     if (p == Pop::None) {
         g_up = Pop::None;
@@ -981,9 +999,12 @@ Pop Answered(const std::vector<uint8_t>& a) {
         return Say("YOU CAN'T DO THAT TO THIS PLAYER.", Pop::Players);
     }
     case Ask::SetServer:
-        if (st != kOk) return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S NAME AND WELCOME.", Pop::Admin);
+        if (st != kOk) return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S NAME AND WELCOME.", Pop::ServerSet);
         if (!g_new_name.empty()) g_server_name = g_new_name, SaveServer();
-        return Say("SAVED. NEW PLAYERS SEE IT FROM NOW ON.", Pop::Admin);
+        if (!g_new_welcome.empty()) g_server_welcome = g_new_welcome == "-" ? std::string() : g_new_welcome;
+        return Say(!g_new_name.empty() ? "SAVED. PLAYERS SEE THE NEW NAME FROM NOW ON."
+                   : g_new_welcome == "-" ? "SAVED. THERE IS NO WELCOME MESSAGE NOW."
+                                          : "SAVED. PLAYERS HEAR IT AFTER SIGNING IN FROM NOW ON.", Pop::ServerSet);
     case Ask::List: {
         if (st != kOk || a.size() < 4) return Say("THE SERVER DID NOT SEND THE LIST OF FIGHTS.", Pop::Online);
         g_fights.clear();
@@ -1011,6 +1032,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             g_role = a.size() >= 18 ? a[17] : 0;
             g_nick = str_at(18);
             g_welcome = a.size() > 18 ? str_at(19 + a[18]) : std::string();
+            g_server_welcome = g_welcome;
             SaveServer();
             Speak(((was == Ask::Resume ? "Welcome back, " : "Signed in. Welcome, ") + g_nick + ".").c_str());
             return Pop::Online;
@@ -1343,23 +1365,20 @@ void LanButton(int button) {
         }
         break;
     }
-    case Pop::EnterServerName:
-        if (button == 0) {
-            g_new_name = g_entry;
-            g_entry.clear();
-            g_next = Pop::EnterWelcome;
-        } else {
-            g_next = Pop::Admin;
-        }
-        break;
+    case Pop::EnterServerName:  // one setting at a time: the other sent empty (unchanged)
     case Pop::EnterWelcome:
-        if (button == 0) {
+        if (button == 0 && !(g_up == Pop::EnterServerName && (g_entry.empty() || g_entry == g_server_name)) &&
+            !(g_up == Pop::EnterWelcome && g_entry == g_server_welcome)) {
+            g_new_name = g_up == Pop::EnterServerName ? g_entry : std::string();
+            g_new_welcome = g_up == Pop::EnterWelcome ? (g_entry.empty() ? std::string("-") : g_entry) : std::string();
             std::vector<uint8_t> f;
             PutStr(f, g_new_name);
-            PutStr(f, g_entry.empty() ? std::string() : g_entry);
+            PutStr(f, g_new_welcome);
+            g_entry.clear();
             g_next = StartAsk(Ask::SetServer, 0x1D, f);
         } else {
-            g_next = Pop::Admin;
+            g_entry.clear();
+            g_next = Pop::ServerSet;  // cancel, or nothing changed
         }
         break;
     case Pop::Fights:
@@ -1415,6 +1434,7 @@ bool LanPopup() {
     const Pop what = g_chosen ? g_next : Pop::Choice;
     g_chosen = false;
     g_next = Pop::None;
+    if (what == Pop::None && g_rows_hidden) g_close = true;  // after a popup over our menu: the title's rows back
     if (what == Pop::None || net::LanLinked()) return false;
     if (IsReal(what) || g_menu_shown) {  // a real menu, or a popup after one: at the next tick (Present)
         g_present = what;
@@ -1521,13 +1541,13 @@ bool LanPopup() {
     }
     case Pop::EnterServerName:
         title = "SERVER NAME";
-        text = "THE SERVER'S NAME, AS PLAYERS SEE IT: " + g_entry + "_   EDIT IT, THEN OK. LEAVE IT EMPTY TO KEEP IT.";
+        text = "THE SERVER'S NAME, AS PLAYERS SEE IT: " + g_entry + "_   EDIT IT, THEN OK.";
         b0 = "OK", b1 = "CANCEL";
         break;
     case Pop::EnterWelcome:
         title = "WELCOME MESSAGE";
         text = "A WELCOME MESSAGE PLAYERS HEAR AFTER SIGNING IN: " + g_entry +
-               "_   EMPTY KEEPS THE ONE THERE; A SINGLE DASH REMOVES IT.";
+               "_   EDIT IT, THEN OK. CLEAR IT TO HAVE NONE.";
         b0 = "OK", b1 = "CANCEL";
         break;
     case Pop::Fights:
@@ -1623,6 +1643,11 @@ void LanPopupTick(X86Context& ctx) {
         return Present(ctx, MenuPick(row));
     }
     if (g_close.exchange(false)) return Present(ctx, Pop::None);
+    if (g_moved.exchange(false) && g_menu_shown) {
+        const size_t row = size_t(std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str()));
+        if (row < g_menu_rows.size())
+            Speak((g_menu_rows[row].say.empty() ? g_menu_rows[row].text : g_menu_rows[row].say).c_str());
+    }
     if (g_present != Pop::None) {
         const Pop p = g_present;
         g_present = Pop::None;
@@ -1751,14 +1776,9 @@ bool LanHostWait() {
 
 // the session began (netplay.cpp closes the popup): no popup up any more
 void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false; }
-// the reader (access_menu.cpp): what one of our rows says when highlighted, if not what it shows
-bool OwnRowSpoken(const char* id, char* out, size_t cap) {
-    if (!g_menu_shown || std::strncmp(id, "$FN2M", 5) || id[5] < '0' || id[5] > '8' || id[6]) return false;
-    const size_t i = size_t(id[5] - '0');
-    if (i >= g_menu_rows.size() || g_menu_rows[i].say.empty()) return false;
-    std::snprintf(out, cap, "%s", g_menu_rows[i].say.c_str());
-    return true;
-}
+// the reader (access_menu.cpp): our menu says its own rows (on a move: the row the focus manager has, next tick)
+bool OwnMenuUp() { return g_menu_shown; }
+void OwnMenuMoved() { g_moved = true; }
 }  // namespace fn2
 
 // RefPack: (source, destination), the size out

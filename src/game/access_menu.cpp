@@ -14,7 +14,8 @@
 namespace fn2 {
 bool LanRulesMode();  // lan_rules.cpp: the Settings screen is the LAN rules screen
 bool KeyboardTypingOpen();  // typing.cpp: the on-screen keyboard is open
-bool OwnRowSpoken(const char* id, char* out, size_t cap);  // menus.cpp: one of its rows' spoken text
+bool OwnMenuUp();     // menus.cpp: a real menu of its own is up (its rows $FN2M0..8): it says its rows itself
+void OwnMenuMoved();  // menus.cpp: the cursor moved (the highlighted row is said at its next tick)
 }
 
 #define MAX_TEXT 512
@@ -960,6 +961,7 @@ static int StoreText(const char* id, const char* text, char* say, int cap) {
 
 // a command a menu script sent to the game, such as "FeInitScreen?screen_id=MAINMENU" or "PlayFeSfx?id=updown"
 void MenuOnCommand(const char* cmd) {
+    if (!lstrcmpA(cmd, "PlayFeSfx?id=updown") && fn2::OwnMenuUp()) return fn2::OwnMenuMoved();
     if (StartsWith(cmd, "FE_InvokeHelp")) {
         EnterCriticalSection(&g_lock);
         g_help_at = GetTickCount64() + 400;
@@ -1053,9 +1055,7 @@ void MenuOnCommand(const char* cmd) {
 
 // a text field got its text: id is what the movie set ("$1000"), text what it shows after lookup ("PLAY NOW")
 void MenuOnText(const char* id, const char* text_in) {
-    if (id && !StrCmpNA_(id, "$FN2M", 5) && (id[5] == 'T' || GetTickCount64() < g_own_until)) return;
-    char own[MAX_TEXT];
-    if (id && fn2::OwnRowSpoken(id, own, sizeof own)) text_in = own;
+    if (id && !StrCmpNA_(id, "$FN2M", 5) && (id[5] == 'T' || fn2::OwnMenuUp() || GetTickCount64() < g_own_until)) return;
     char text[MAX_TEXT];
     Copy(text, text_in);
     // names use a control character between first and last name; "OPPONENT: X<ctl>TIME TO FIGHT: ..." between lines
