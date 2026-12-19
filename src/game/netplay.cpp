@@ -19,6 +19,10 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <memory>
+#if defined(XBE_SDL_HOST) && !defined(_WIN32)
+#include <SDL3/SDL.h>
+#endif
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -1514,6 +1518,13 @@ bool CopyText(const std::string& text) {
     }
     CloseClipboard();
     return ok;
+#elif defined(XBE_SDL_HOST)
+    // the Mac: SDL's clipboard, from its main thread (Cocoa's pasteboard belongs to it)
+    SDL_RunOnMainThread([](void* p) {
+        std::unique_ptr<std::string> t(static_cast<std::string*>(p));
+        SDL_SetClipboardText(t->c_str());
+    }, new std::string(text), false);
+    return true;
 #else
     (void)text;
     return false;
@@ -1536,6 +1547,15 @@ std::string PasteText() {
         }
     }
     CloseClipboard();
+    return out;
+#elif defined(XBE_SDL_HOST)
+    std::string out;
+    SDL_RunOnMainThread([](void* p) {
+        if (char* t = SDL_GetClipboardText()) {
+            if (std::strlen(t) < 4096) *static_cast<std::string*>(p) = t;
+            SDL_free(t);
+        }
+    }, &out, true);
     return out;
 #else
     return std::string();

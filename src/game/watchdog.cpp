@@ -273,4 +273,11 @@ X86_FUNC(sub_00219000) {
     __imp__sub_00219000(ctx, base);
 }
 
+#else
+#include <string>
+namespace fn2 {
+std::string GameStack() { return std::string(); }
+void AllStacks(const char*) {}
+void RbStacks(const char*) {}
+}  // namespace fn2
 #endif  // _WIN32

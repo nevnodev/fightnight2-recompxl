@@ -280,4 +280,20 @@ size_t RingRewind(size_t n) {
 }
 
 }  // namespace fn2::rb
+#else
+// elsewhere (the Mac): no page-protection ring yet, so a rollback fight has nothing to rewind
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+namespace fn2::rb {
+void RingStart(size_t) {}
+void RingStop() {}
+size_t RingBoundary() { return 0; }
+size_t RingFrames() { return 0; }
+const std::vector<uint32_t>& RingSkipped() {
+    static const std::vector<uint32_t> none;
+    return none;
+}
+size_t RingRewind(size_t) { return 0; }
+}  // namespace fn2::rb
 #endif

@@ -31,6 +31,8 @@
 #else
 // ---- the Win32 names the add-on's sources use ----
 typedef unsigned long long ULONGLONG;
+typedef long LONG;
+inline LONG InterlockedExchange(volatile LONG* p, LONG v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
 typedef char16_t WCHAR;
 uint64_t AccessTicks();  // milliseconds, steady (access.cpp)
 inline ULONGLONG GetTickCount64() { return AccessTicks(); }
