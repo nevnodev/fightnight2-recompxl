@@ -50,6 +50,11 @@ void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
 void TypingEvent(const std::string& name);       // typing.cpp
 void TypingFetch();                              // typing.cpp: callGF("FN2_VKBKEY") looked up
+void TypingFree(bool free, bool secret);         // typing.cpp: our entries take any character (a password's said "star")
+void TypingInject(uint8_t c);                    // typing.cpp: a character as if typed on the on-screen keyboard
+bool TypingCancelled();                          // typing.cpp: the keyboard closed by its cancel
+int TypingTake();                                // typing.cpp: a character typed for our keyboard (0: none)
+bool PopupShown(X86Context& ctx);                // menu_hover.cpp: a popup is up
 void LanButton(int button);                      // below
 void LanRulesHost();                             // lan_rules.cpp
 bool LanRulesOpening();
@@ -64,9 +69,10 @@ bool LanLinked();
 }
 }
 extern void Speak(const char* utf8);  // access.cpp: said through the screen reader, and logged
-extern void MenuOwnShown(const char* focus);
-extern void MenuPopupShown();
-extern void MenuMuteNextScreen(const char* id);  // access_menu.cpp: the title's name not read as NETPLAY opens there                 // access_menu.cpp: a popup of ours is about to show  // access_menu.cpp: our menu is about to show and says itself
+extern void MenuOwnShown(const char* focus);     // access_menu.cpp: our menu is about to show and says itself
+extern void MenuPopupShown();                    // access_menu.cpp: a popup of ours is about to show
+extern void MenuMuteNextScreen(const char* id);  // access_menu.cpp: the title's name not read as NETPLAY opens there
+extern void MenuDropPending();                   // access_menu.cpp: the texts it was gathering dropped
 
 namespace {
 uint32_t BE(uint32_t va) {
@@ -136,7 +142,11 @@ const PatchV kOptions[] = {
 // k = callGF("FN2_VKBKEY").iFlag (constants 0x03 'Using gapi' and 0x0F 'pair: ', debug traces, renamed), and call
 // realKblocalEventHandler(k, 254, k): 0 does nothing, 13 done, 8 back, 27 escape, else the character's key. Then the
 // event is handled as before.
+// init() (0x5149) ends with _root.gVKB.initVirKB(), a call on nothing in this game (the screens that type give the
+// keyboard the pad's event handler themselves); it becomes m_refGblKeyEvent = gEH (constants 0x2D and 0x124), so the
+// keyboard the online menus load (menus.cpp KbTick) has the pad too.
 const PatchV kVirKB[] = {
+    {0x519b, {0x59, 0xae, 0xe6, 0xaf, 0xf3, 0xb2, 0xf4}, {0xa2, 0x2d, 0xa3, 0x24, 0x01, 0x1c, 0x1d}},
     {0x3655, {0xa2, 0x60, 0x26}, {0x59, 0xb0, 0x60}},
     {0x4f24,
      {0xae, 0xf5, 0xb5, 0xfe, 0x49, 0x12, 0x9d, 0x00, 0x0e, 0x00, 0x00, 0x00, 0xae,
@@ -427,6 +437,17 @@ enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, 
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 std::atomic<bool> g_back_sfx{false};  // B took a menu back: the game's back sound ("cancel") at the next tick
+// our entries (an address, an email, a code, a password, the server's texts) are typed on the game's own on-screen
+// keyboard (cafeLib/stdVirKB, as Create Champ's names): loaded into _root.virKB at the first one, as the game's screens
+// load it, and shown with the entry's prompt; DONE gives the entry's OK, its cancel the entry's CANCEL
+enum class Kb { Off, Want, Loading, Shown };
+std::atomic<Kb> g_kb{Kb::Off};
+std::atomic<bool> g_kb_closed{false};  // it closed (FN2_VKBCLOSE)
+int g_kb_wait = 0;                     // ticks spent loading it
+std::string g_kb_text;                 // what it holds, read each tick while it is open
+std::string g_kb_secret;               // a password's characters (the keyboard shows a star for each)
+bool g_kb_failed = false;              // it never loaded: the entries' own popups instead
+bool KbOn() { return !g_kb_failed && !std::getenv("FN2_NO_VKB"); }
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the sixth row did
 std::string g_address;     // this PC's addresses, while hosting
 bool g_online = false;     // HOST chose online: the rules screen's START hosts on the server
@@ -1289,7 +1310,9 @@ void LanPopupPad(input::Pad& pad) {
     if (a_now && !modes_a && Screen() == "GAMEMODES") g_modes_a = true;
     modes_a = a_now;
     if (pad.analog[1] > 128 && !b_held && IsMenu(g_up)) g_back = true;
-    if (pad.analog[1] > 128 && !b_held && g_up != Pop::None && !IsMenu(g_up) && !IsReal(g_up) && !g_entry_up) g_popup_b = true;
+    if (pad.analog[1] > 128 && !b_held && g_up != Pop::None && !IsMenu(g_up) && !IsReal(g_up) && !g_entry_up &&
+        g_kb == Kb::Off)
+        g_popup_b = true;
     b_held = pad.analog[1] > 128;
     if (!g_entry_up) {
         was = pad.buttons;
@@ -1339,6 +1362,10 @@ bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
 
 // FN2_PAD_FILE's CHARS: (tests): typed as if on the keyboard
 void OnlineTypeTest(const std::string& text) {
+    if (g_kb == Kb::Shown) {  // on the game's keyboard
+        for (char c : text) TypingInject(uint8_t(c));
+        return;
+    }
     std::lock_guard<std::mutex> hold(g_keys_lock);
     for (char c : text)
         if (g_keys.size() < 64) g_keys.push_back(uint8_t(c));
@@ -1668,6 +1695,151 @@ void LanButton(int button) {
 }
 
 // goPlayOnline: true shows the popup, its texts set here
+// the keyboard's prompt for an entry (one line over the keys; a longer note is said first)
+std::string KbInfo(Pop p) {
+    switch (p) {
+    case Pop::EnterAddr: return "THE SERVER'S ADDRESS, SUCH AS 1.2.3.4:41960";
+    case Pop::EnterEmail: return "YOUR EMAIL ADDRESS";
+    case Pop::EnterNick: return "NEW HERE? PICK A NICKNAME, 3 TO 16 CHARACTERS";
+    case Pop::EnterGuest: return "PICK A NICKNAME, 3 TO 16 CHARACTERS";
+    case Pop::EnterFn: return "YOUR FN CODE FROM THE SERVER'S EMAIL. LOST IT? LEAVE IT EMPTY";
+    case Pop::EnterPw: return "YOUR PASSWORD. FORGOT IT? LEAVE IT EMPTY";
+    case Pop::NewPw: return "CHOOSE A PASSWORD, 8 TO 64 CHARACTERS";
+    case Pop::NewPw2: return "TYPE THE SAME PASSWORD AGAIN";
+    case Pop::EnterOtp: return "THE SIX-DIGIT CODE EMAILED TO YOU. NONE? LEAVE IT EMPTY";
+    case Pop::EnterServerName: return "THE SERVER'S NAME, AS PLAYERS SEE IT";
+    case Pop::EnterWelcome: return "A WELCOME MESSAGE PLAYERS HEAR AFTER SIGNING IN";
+    case Pop::EnterCode: return "THE FIGHT'S FOUR-LETTER CODE";
+    default: return "";
+    }
+}
+// each title-menu tick: the keyboard loaded, shown for the entry up, and its answer taken when it closes (true: it
+// is busy, nothing else this tick)
+bool KbTick(X86Context& ctx) {
+    const Kb kb = g_kb;
+    if (kb == Kb::Off) return false;
+    if (!IsEntry(g_up)) {  // left meanwhile (the session began, the screen changed)
+        if (kb == Kb::Shown) AskAS(ctx, "close", "_root.virKB", {});
+        g_kb = Kb::Off;
+        TypingFree(false, false);
+        return false;
+    }
+    if (kb == Kb::Want || kb == Kb::Loading) MenuDropPending();  // the reader quiet until it is set up (says itself)
+    if (kb == Kb::Want) {  // a popup that just closed gone first (the reader would read its texts with the keyboard's)
+        const bool popup = PopupShown(ctx);
+        if ((++g_kb_wait < 12 || popup) && g_kb_wait < 150) return true;
+    }
+    if (kb == Kb::Want || kb == Kb::Loading) {
+        if (AskAS(ctx, "isValid", "_root.virKB", {"abc"}) != "true") {  // not loaded (yet)
+            if (kb == Kb::Want) {
+                AskAS(ctx, "createEmptyMovieClip", "_root", {"virKB", "799"});
+                AskAS(ctx, "loadMovie", "_root.virKB", {"cafeLib/stdVirKB.swf"});
+                g_kb = Kb::Loading, g_kb_wait = 12;
+                LOGR("fn2: menus: loading the on-screen keyboard");
+            } else if (++g_kb_wait > 312) {  // never came: the entry's own popup instead
+                LOGR("fn2: menus: the on-screen keyboard did not load");
+                g_kb = Kb::Off;
+                g_chosen = true, g_next = g_up, g_kb_failed = true;
+                AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
+            }
+            return true;
+        }
+        if (kb == Kb::Loading) {  // just loaded: its own first frame runs (it shows itself once) before it is set up
+            g_kb = Kb::Want, g_kb_wait = -20;
+            return true;
+        }
+        const Pop p = g_up;
+        const bool pw = IsPw(p);
+        TypingFree(true, pw && !g_show_pw);
+        g_kb_closed = false;
+        AskAS(ctx, "close", "_root.virKB", {});  // not initialised (loading it shows it once): init() sets it up
+        AskAS(ctx, "init", "_root.virKB", {});   // its defaults, and the pad (the patch above)
+        g_kb_text = pw ? "" : g_entry;
+        g_kb_secret.clear();
+        // init() leaves it with no shortest or longest (255, as numbers: strings from here compare as strings), every
+        // key, and no check of its own: the entry's own checks answer, and its longest is kept here
+        AskAS(ctx, "display", "_root.virKB", {"", pw ? "" : g_entry.c_str(), KbInfo(p).c_str()});
+        // it may show its example in place of the value (cleared at the first key): back() clears that and ends it,
+        // and the value goes in as typed
+        if (!pw && !g_entry.empty() &&
+            AskAS(ctx, "substr", "_root.virKB.txtOutput.text", {"0", "200"}) != g_entry + "_") {
+            AskAS(ctx, "back", "_root.virKB", {});
+            AskAS(ctx, "append", "_root.virKB", {g_entry.c_str()});
+        }
+        g_kb = Kb::Shown;
+        MenuDropPending();  // the reader leaves its first draw alone (and the popup before it, never read): said here
+        static bool told = false;  // how to use it, the first time
+        std::string say = KbInfo(p) + ".";
+        if (!pw && !g_entry.empty()) say += " It has " + g_entry + ".";
+        if (!told) say += " Type it, or pick letters with the d-pad and A. START or Enter when done, B or Escape to cancel.";
+        told = true;
+        Speak(say.c_str());
+        LOGR("fn2: menus: the on-screen keyboard for %d", int(p));
+        return true;
+    }
+    if (!g_kb_closed.exchange(false)) {  // open: typing (what it holds kept: closing may change it)
+        std::string text = AskAS(ctx, "substr", "_root.virKB.txtOutput.text", {"0", "200"});
+        if (!text.empty() && text.back() == '_') text.pop_back();
+        g_kb_text = text;
+        // typed characters, put in by its own functions (its key handler only takes the keys a profile's name may have)
+        const bool pw = IsPw(g_up);
+        if (pw) {  // a password: what the keyboard's own keys put in kept here, a star shown for each
+            if (text.size() < g_kb_secret.size()) g_kb_secret.resize(text.size());  // erased
+            size_t k = 0;
+            while (k < text.size() && k < g_kb_secret.size() && text[k] == '*') k++;
+            if (k < text.size()) {
+                g_kb_secret = g_kb_secret.substr(0, k) + text.substr(k);
+                for (size_t i = k; i < text.size(); i++) AskAS(ctx, "back", "_root.virKB", {});
+                for (size_t i = k; i < text.size(); i++) AskAS(ctx, "append", "_root.virKB", {"*"});
+                g_kb_text = std::string(text.size(), '*');
+            }
+        }
+        for (int c; (c = TypingTake()) != 0;) {
+            if (c == 13) AskAS(ctx, "done", "_root.virKB", {});
+            else if (c == 27) AskAS(ctx, "esc", "_root.virKB", {});
+            else if (c == 8) {
+                AskAS(ctx, "back", "_root.virKB", {});
+                if (pw && !g_kb_secret.empty()) g_kb_secret.pop_back();
+            } else if (c == 0x16) {  // Ctrl+V: the clipboard's text (what can't be typed left out)
+                const std::string paste = net::PasteText();
+                size_t n = 0;
+                for (char ch : paste) {
+                    if ((unsigned char)ch < 32 || (unsigned char)ch > 126) continue;
+                    if ((pw ? g_kb_secret.size() : g_kb_text.size()) >= EntryMax()) break;
+                    if (pw) g_kb_secret += ch;
+                    else g_kb_text += ch;
+                    AskAS(ctx, "append", "_root.virKB", {pw ? "*" : std::string(1, ch).c_str()});
+                    n++;
+                }
+                Speak(!n ? (paste.empty() ? "Nothing to paste." : "Nothing in the clipboard fits here.")
+                         : pw ? ("Pasted. " + std::to_string(n) + " characters.").c_str()
+                              : ("Pasted. " + g_kb_text).c_str());
+            } else {
+                if ((pw ? g_kb_secret.size() : g_kb_text.size()) >= EntryMax()) continue;  // full
+                if (pw) g_kb_secret += char(c);
+                else g_kb_text += char(c);
+                AskAS(ctx, "append", "_root.virKB", {pw ? "*" : std::string(1, char(c)).c_str()});
+            }
+            if (c == 13 || c == 27) break;
+        }
+        return true;
+    }
+    const std::string text = IsPw(g_up) ? g_kb_secret : g_kb_text;
+    g_kb_secret.clear();
+    const bool ok = !TypingCancelled();
+    g_kb = Kb::Off;
+    TypingFree(false, false);
+    if (ok) g_entry = text.substr(0, EntryMax());
+    if (g_up == Pop::EnterCode || g_up == Pop::EnterFn)
+        for (char& c : g_entry) c = char(std::toupper((unsigned char)c));
+    if (g_up == Pop::EnterEmail)
+        for (char& c : g_entry) c = char(std::tolower((unsigned char)c));
+    LOGR("fn2: menus: the on-screen keyboard closed (%s, %d characters)", ok ? "done" : "cancel", int(g_entry.size()));
+    LanButton(ok ? 0 : 1);
+    AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
+    return true;
+}
+
 bool LanPopup() {
     if (Screen() != "MAINMENU" || !g_title_const) return false;
     if (g_pick) return false;  // a row picked: answered at the next tick
@@ -1679,6 +1851,14 @@ bool LanPopup() {
     if (what == Pop::None || net::LanLinked()) return false;
     if (IsReal(what) || g_menu_shown) {  // a real menu, or a popup after one: at the next tick (Present)
         g_present = what;
+        return false;
+    }
+    if (IsEntry(what) && KbOn()) {  // typed on the game's keyboard, shown at the next tick (KbTick)
+        g_up = what;
+        Track(what);
+        g_entry_up = false;
+        g_dirty = false;
+        if (g_kb != Kb::Loading) g_kb = Kb::Want, g_kb_wait = 0;
         return false;
     }
     const char *title = "LAN PLAY", *b0 = "", *b1 = "";
@@ -1967,7 +2147,11 @@ void TitleQuit(X86Context& ctx) {
 
 void LanPopupTick(X86Context& ctx) {
     GameModesTick(ctx);
-    if (Screen() != "MAINMENU") return;
+    if (Screen() != "MAINMENU") {
+        if (g_kb != Kb::Off) g_kb = Kb::Off, TypingFree(false, false);
+        return;
+    }
+    if (KbTick(ctx)) return;
     std::deque<uint8_t> keys;
     {
         std::lock_guard<std::mutex> hold(g_keys_lock);
@@ -2125,6 +2309,10 @@ void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up =
 // the reader (access_menu.cpp): our menu says its own rows (on a move: the row the focus manager has, next tick)
 bool OwnMenuUp() { return g_menu_shown; }
 void OwnMenuMoved() { g_moved = true; }
+// the bsearch hook below: the keyboard closed
+void KbClosed() {
+    if (g_kb == Kb::Shown) g_kb_closed = true;
+}
 }  // namespace fn2
 
 // RefPack: (source, destination), the size out
@@ -2144,6 +2332,7 @@ X86_FUNC(sub_00260D54) {
         fn2::AchievementsEvent(name);
         if (name == "FN2_PCMODE") fn2::PcPageEnter();
         if (name == "FN2_VKBOPEN" || name == "FN2_VKBCLOSE") fn2::TypingEvent(name);
+        if (name == "FN2_VKBCLOSE") fn2::KbClosed();
         if (name == "FN2_VKBKEY") {  // a typed key wanted: FE_GetAutoSaveFlag answers, its iFlag the key's code
             fn2::TypingFetch();
             static uint32_t own = 0;

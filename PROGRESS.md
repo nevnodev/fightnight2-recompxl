@@ -22,6 +22,25 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - The online menus type on the game's own on-screen keyboard (branch online-menus)
+- Why: NevEd wants every place you type to work like the game's typing screens (the d-pad over the keys, A to
+  press one), not our up/down letter cycling.
+- What changed: an entry (server address, email, nickname, FN code, password, emailed code, server name and welcome,
+  fight code) loads cafeLib/stdVirKB.swf into `_root.virKB` on the title (createEmptyMovieClip + loadMovie, as the
+  game's screens do), then close(), init(), display("", value, prompt). A patch of init()'s
+  `_root.gVKB.initVirKB()` (a call on nothing) to `m_refGblKeyEvent = gEH` gives it the pad. PC characters go in
+  through its append()/back()/done()/esc() (its key handler only finds the keys a profile name may use); any
+  printable character, Ctrl+V pastes. A password shows a star per character (picked keys are swapped for stars,
+  the characters kept natively). B (its TRIANGLE) or Escape cancels; START, Enter or its DONE key gives OK. Strings
+  passed from native compare as strings in APT, so setConstraints is not used (init's numeric 255s stay); the
+  longest is kept natively. The reader's pending texts are dropped while it loads and for its first draw
+  (MenuDropPending); the entry says its prompt, its value, and the first time how to use it. If the keyboard never
+  loads, the old popups are the fallback.
+- Evidence: test copy runs (reader silenced, taps from FN2_PAD_FILE): address typed and contacted the local server;
+  saved email shown and kept; wrong password refused; d-pad moved over keys (keyboardnav), A pressed them, B and
+  Escape cancelled back to the server menu.
+- Next: NevEd's playtest; private fights.
+
 ### 2026-12-14 - NETPLAY moves to GAME MODES; the sixth title row is QUIT GAME (branch online-menus)
 - Why: NevEd wants the title close to stock. A seventh title row was ruled out: the title's m_mnMenu has six placed
   tapes (menuItem0-5) and six text fields, with MAX_ITEMS 6 and per-row positions (m_itemY_0..5, m_textY_0..5) in its

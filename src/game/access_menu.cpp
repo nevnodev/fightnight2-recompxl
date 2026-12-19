@@ -699,6 +699,19 @@ void MenuInit(void) { InitializeCriticalSection(&g_lock); }
 static volatile ULONGLONG g_own_until;
 // menus.cpp: one of our popups is about to show; the same question asked again is read again
 void MenuPopupShown() { g_last_loose[0] = 0; }
+// menus.cpp: the game's on-screen keyboard has opened for one of its entries, which says itself (what to type, and
+// how): what was being gathered (a popup that closed unread) is dropped, and the keyboard's first draw (its help bar,
+// its field) is only noted, not read
+static volatile ULONGLONG g_kbq_until;
+void MenuDropPending() {
+    if (!fn2::access::On()) return;  // the reader off: nothing gathered (and its lock never made)
+    EnterCriticalSection(&g_lock);
+    g_kbq_until = GetTickCount64() + 500;
+    g_batch = BATCH_NONE;
+    g_items_n = 0;
+    g_popup_open = 0;
+    LeaveCriticalSection(&g_lock);
+}
 
 // menus.cpp: the next screen is only passed through (GAME MODES' NETPLAY opens at the title): its name is not read
 static volatile LONG g_mute_screen;
@@ -1123,6 +1136,17 @@ void MenuOnText(const char* id, const char* text_in) {
     // the on-screen keyboard: a key's redraw after a move, or the typed name (with its cursor)
     if (g_kb_at && kb_now < g_kb_at && !digits && text[0] && !IsHintId(id)) {
         if (lstrcmpA(text_in, g_kb_focus)) Copy(g_kb_new, text_in);
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
+    if (kb_now < g_kbq_until) {  // the online menus' keyboard opening: its field noted, nothing read
+        const int n = lstrlenA(text_in);
+        if (!HasDollar(id) && n > 0 && text_in[n - 1] == '_') {
+            Copy(g_kb_field, text_in);
+            g_kb_field[n - 1] = 0;
+            Trim(g_kb_field);
+            g_kb_opening = 0;
+        }
         LeaveCriticalSection(&g_lock);
         return;
     }
