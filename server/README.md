@@ -67,6 +67,27 @@ fn2-account remove sam@example.com
 
 Set your own account's role to `owner` (that only works from here, never from the game).
 
+## How players sign in
+
+You choose, with `FN2_SERVER_AUTH` in `/etc/fn2-server.env` (or `--auth`), then `systemctl restart fn2-server`:
+
+- `code` (the default): email and FN code, as above.
+- `offer`: FN codes still work, and the game offers each player a password once. New players choose a password.
+- `password`: email and password. A new player confirms their email with a six-digit code the server emails, then
+  chooses a password. A player who still has an FN code signs in as usual one last time; the game then says the
+  server is moving to email sign-in, emails them a code, and they choose a password. Their FN code stops working.
+  "Forgot it?" emails a code to choose a new one. Older game builds are told to update.
+- `none`: no accounts at all. Players type a nickname and play (unique among those online). Good for a private
+  server among friends, with invite codes or a firewall keeping strangers out.
+
+On a server that sends no email, players choose their password straight after registering (or when moving over),
+with no code. `FN2_SERVER_REGISTER=closed` stops new accounts from the game: only the ones you make with
+`fn2-account new` can sign in. `fn2-account code` (or an admin's "new FN code") clears that player's password, so
+they sign in with the code and choose a new one: that is how you reset a forgotten password by hand.
+
+Passwords are 8 to 64 characters, kept as scrypt hashes. One-time codes work for 30 minutes, one email per account
+every 90 seconds; wrong passwords count towards the same 15-minute lock as FN codes.
+
 ## Email
 
 The server sends FN codes through an email account or service over SMTP. Most VPS providers block direct mail

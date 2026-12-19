@@ -1,4 +1,11 @@
-"""Player accounts for fn2_server.py: email, nickname and an FN code (the account's secret, sent by email).
+"""Player accounts for fn2_server.py: email, nickname and an FN code (the account's secret, sent by email), or a
+password, as the server's owner chooses (--auth: code, offer or password; none has no accounts at all).
+
+Passwords (offer, password): a new player confirms their email with a six-digit one-time code the server emails, then
+chooses a password; a forgotten password is replaced the same way. On a server that sends no email, the password is
+set straight after registering. Accounts made with FN codes keep them until their player sets a password (in password
+mode they must, at their next sign-in); from then on the FN code no longer works. A new FN code (the owner's command
+line, an admin, a lost code) clears the password, so its player sets one again. Passwords are kept as scrypt hashes.
 
 A player registers with an email address and a nickname; the server emails them an FN code (eight letters and digits,
 written XXXX-XXXX). Signing in takes the email and the FN code. The server then gives the game a login pass, which it
@@ -38,7 +45,16 @@ NICK_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._\-]{1,14}[A-Za-z0-9._\-]$")  # 3
 # results (the RESULT message's status byte)
 OK = 0
 BAD_EMAIL, NICK_TAKEN, NICK_BAD, REGISTER_SOON, EMAIL_SOON, BAD_CODE, BANNED, SIGN_IN_AGAIN, NOT_SIGNED_IN, \
-    MAIL_FAILED, EMAIL_TAKEN, NO_ACCOUNT, LOCKED, NOT_ALLOWED = range(10, 24)
+    MAIL_FAILED, EMAIL_TAKEN, NO_ACCOUNT, LOCKED, NOT_ALLOWED, BAD_PASSWORD, NEED_UPDATE, PASSWORD_WEAK, \
+    REGISTER_CLOSED = range(10, 28)
+
+# how players sign in, the server owner's choice (--auth)
+AUTH_NONE, AUTH_CODE, AUTH_OFFER, AUTH_PASSWORD = "none", "code", "offer", "password"
+AUTH_MODES = (AUTH_NONE, AUTH_CODE, AUTH_OFFER, AUTH_PASSWORD)
+PASSWORD_MIN, PASSWORD_MAX = 8, 64
+OTP_MINUTES = 30              # an emailed one-time code works this long
+OTP_EVERY = 90                # one one-time code email per account this often
+OTP_TRIES = 5                 # wrong one-time codes before it stops working
 
 
 def norm_code(text):
@@ -47,6 +63,15 @@ def norm_code(text):
 
 def new_code():
     return "".join(secrets.choice(CODE_LETTERS) for _ in range(8))
+
+
+def new_otp():
+    return "%06d" % secrets.randbelow(1000000)
+
+
+def hash_password(password, salt):
+    """b"s1" + salt (16) + scrypt (32)"""
+    return b"s1" + salt + hashlib.scrypt(password.encode("utf-8"), salt=salt, n=1 << 14, r=8, p=1, dklen=32)
 
 
 def show_code(code):
@@ -133,8 +158,9 @@ class Mailer:
 
 
 class Accounts:
-    def __init__(self, path, server_name="", support="", blocked_path=None, ip_bits=16, mailer=None):
+    def __init__(self, path, server_name="", support="", blocked_path=None, ip_bits=16, mailer=None, auth=AUTH_CODE):
         self.path = path
+        self.auth = auth
         self.server_name = server_name
         self.support = support
         self.ip_bits = ip_bits
@@ -156,6 +182,11 @@ class Accounts:
                 last_seen REAL);
             CREATE TABLE IF NOT EXISTS registrations (ip TEXT PRIMARY KEY, at REAL NOT NULL);
             """)
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(accounts)")}
+        for col, kind in (("pw_hash", "BLOB"), ("otp_hash", "BLOB"), ("otp_until", "REAL DEFAULT 0"),
+                          ("otp_tries", "INTEGER DEFAULT 0"), ("otp_sent", "REAL DEFAULT 0")):
+            if col not in have:  # an older accounts file: passwords and one-time codes added
+                self.db.execute("ALTER TABLE accounts ADD COLUMN %s %s" % (col, kind))
         row = self.db.execute("SELECT v FROM meta WHERE k='pepper'").fetchone()
         if row:
             self.pepper = row[0]
@@ -190,14 +221,24 @@ class Accounts:
                                "WHERE email=?", (norm_email(email),)).fetchone()
 
     # ---- what the game asks
+    def passwords(self):
+        return self.auth in (AUTH_OFFER, AUTH_PASSWORD)
+
+    def emails(self):
+        return self.mailer.kind == "smtp" or bool(self.mailer.outbox)
+
     def check_email(self, email):
-        """(OK, nickname) for a known address, (NO_ACCOUNT, "") for a new one"""
+        """(OK, nickname, has a password) for a known address, (NO_ACCOUNT, "", False) for a new one"""
         if not EMAIL_RE.match(email.strip()):
-            return BAD_EMAIL, ""
+            return BAD_EMAIL, "", False
         row = self.by_email(email)
         if not row:
-            return NO_ACCOUNT, ""
-        return (BANNED, "") if row[3] else (OK, row[1])
+            return NO_ACCOUNT, "", False
+        return (BANNED, "", False) if row[3] else (OK, row[1], self.has_password(row[0]))
+
+    def has_password(self, aid):
+        row = self.db.execute("SELECT pw_hash FROM accounts WHERE id=?", (aid,)).fetchone()
+        return bool(row and row[0])
 
     def register(self, email, nick, ip, now=None):
         """a new account; its FN code goes to the email address. (status, seconds to wait)"""
@@ -215,11 +256,20 @@ class Accounts:
         if row and now - row[0] < REGISTER_EVERY:
             return REGISTER_SOON, int(REGISTER_EVERY - (now - row[0]))
         code = new_code()
-        if not self.mail_code(email, nick, code, new=True):
-            return MAIL_FAILED, 0
-        self.db.execute("INSERT INTO accounts (email, nick, nick_key, code_hash, created, created_ip, emailed) "
-                        "VALUES (?,?,?,?,?,?,?)", (email, nick, self.nick_key(nick), self.hash(b"code", code.encode()),
-                                                   now, ip, now))
+        if self.passwords():  # no FN code to keep: a one-time code by email (when the server sends any), then a password
+            otp = new_otp()
+            if self.emails() and not self.mail_otp(email, nick, otp, new=True):
+                return MAIL_FAILED, 0
+            self.db.execute("INSERT INTO accounts (email, nick, nick_key, code_hash, created, created_ip, otp_hash, "
+                            "otp_until, otp_sent) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (email, nick, self.nick_key(nick), self.hash(b"code", secrets.token_bytes(16)), now, ip,
+                             self.hash(b"otp", otp.encode()), now + OTP_MINUTES * 60, now))
+        else:
+            if not self.mail_code(email, nick, code, new=True):
+                return MAIL_FAILED, 0
+            self.db.execute("INSERT INTO accounts (email, nick, nick_key, code_hash, created, created_ip, emailed) "
+                            "VALUES (?,?,?,?,?,?,?)", (email, nick, self.nick_key(nick), self.hash(b"code", code.encode()),
+                                                       now, ip, now))
         self.db.execute("INSERT OR REPLACE INTO registrations VALUES (?, ?)", (ip, now))
         logging.info("account registered: %s (%s) from %s", nick, email, ip)
         return OK, 0
@@ -237,7 +287,7 @@ class Accounts:
         code = new_code()
         if not self.mail_code(norm_email(email), row[1], code, new=False):
             return MAIL_FAILED, 0
-        self.db.execute("UPDATE accounts SET code_hash=?, emailed=?, bad_codes=0, locked_until=0 WHERE id=?",
+        self.db.execute("UPDATE accounts SET code_hash=?, pw_hash=NULL, emailed=?, bad_codes=0, locked_until=0 WHERE id=?",
                         (self.hash(b"code", code.encode()), now, row[0]))
         self.db.execute("DELETE FROM devices WHERE account=?", (row[0],))  # every device signs in again
         logging.info("new FN code emailed: %s", row[1])
@@ -287,6 +337,101 @@ class Accounts:
         self.db.execute("UPDATE accounts SET last_seen=? WHERE id=?", (now, aid))
         return OK, nick, role, aid
 
+    def sign_in_password(self, email, password, device, ip, now=None):
+        """(status, login pass, nickname, role)"""
+        now = now or time.time()
+        row = self.by_email(email)
+        if not row:
+            return NO_ACCOUNT, b"", "", 0
+        aid, nick, role, banned, bad, locked = row[:6]
+        if banned:
+            return BANNED, b"", "", 0
+        if locked and locked > now:
+            return LOCKED, b"", "", 0
+        stored = self.db.execute("SELECT pw_hash FROM accounts WHERE id=?", (aid,)).fetchone()[0]
+        if not stored or not hmac.compare_digest(stored, hash_password(password, stored[2:18])):
+            bad += 1
+            locked = now + LOCK_SECONDS if bad >= BAD_CODES_BEFORE_LOCK else 0
+            self.db.execute("UPDATE accounts SET bad_codes=?, locked_until=? WHERE id=?", (0 if locked else bad, locked, aid))
+            return (LOCKED if locked else BAD_PASSWORD), b"", "", 0
+        logging.info("signed in with a password: %s from %s", nick, ip)
+        return OK, self.new_device(aid, device, ip, now), nick, role
+
+    def new_device(self, aid, device, ip, now):
+        """a login pass for this device (the old one for it stops working)"""
+        token = secrets.token_bytes(16)
+        self.db.execute("UPDATE accounts SET bad_codes=0, locked_until=0, last_seen=? WHERE id=?", (now, aid))
+        self.db.execute("DELETE FROM devices WHERE account=? AND device_hash=?", (aid, self.hash(b"device", device)))
+        self.db.execute("INSERT INTO devices VALUES (?,?,?,?,?)",
+                        (self.hash(b"token", token), aid, self.hash(b"device", device), ip, now))
+        return token
+
+    def mail_one_time(self, email, now=None):
+        """a one-time code by email, to confirm the address before a password is set (a new one, a forgotten one,
+        or an account moving over from FN codes). (status, seconds to wait)"""
+        now = now or time.time()
+        row = self.by_email(email)
+        if not row:
+            return NO_ACCOUNT, 0
+        if row[3]:
+            return BANNED, 0
+        if not self.emails():
+            return MAIL_FAILED, 0
+        sent = self.db.execute("SELECT otp_sent FROM accounts WHERE id=?", (row[0],)).fetchone()[0] or 0
+        if now - sent < OTP_EVERY:
+            return EMAIL_SOON, int(OTP_EVERY - (now - sent))
+        otp = new_otp()
+        if not self.mail_otp(norm_email(email), row[1], otp, new=False):
+            return MAIL_FAILED, 0
+        self.db.execute("UPDATE accounts SET otp_hash=?, otp_until=?, otp_tries=0, otp_sent=? WHERE id=?",
+                        (self.hash(b"otp", otp.encode()), now + OTP_MINUTES * 60, now, row[0]))
+        logging.info("one-time code emailed: %s", row[1])
+        return OK, 0
+
+    def set_password(self, email, otp, password, device, ip, signed_in=None, now=None):
+        """a password set with an emailed one-time code; or, on a server that sends no email, with none by the
+        account's own game key (signed_in: the account id it signed in or registered as) while it has no password
+        yet. Signs in: (status, login pass, nickname, role)"""
+        now = now or time.time()
+        row = self.by_email(email)
+        if not row:
+            return NO_ACCOUNT, b"", "", 0
+        aid, nick, role, banned = row[:4]
+        if banned:
+            return BANNED, b"", "", 0
+        if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+            return PASSWORD_WEAK, b"", "", 0
+        otp_hash, until, tries, pw = self.db.execute("SELECT otp_hash, otp_until, otp_tries, pw_hash FROM accounts "
+                                                     "WHERE id=?", (aid,)).fetchone()
+        code = "".join(c for c in otp if c.isdigit())
+        if code:
+            if not otp_hash or (until or 0) < now or (tries or 0) >= OTP_TRIES:
+                return BAD_CODE, b"", "", 0
+            if not hmac.compare_digest(otp_hash, self.hash(b"otp", code.encode())):
+                self.db.execute("UPDATE accounts SET otp_tries=otp_tries+1 WHERE id=?", (aid,))
+                return BAD_CODE, b"", "", 0
+        elif self.emails() or signed_in != aid or pw:
+            return BAD_CODE, b"", "", 0
+        salt = secrets.token_bytes(16)
+        self.db.execute("UPDATE accounts SET pw_hash=?, otp_hash=NULL, otp_until=0, otp_tries=0, code_hash=? WHERE id=?",
+                        (hash_password(password, salt), self.hash(b"code", secrets.token_bytes(16)), aid))
+        self.db.execute("DELETE FROM devices WHERE account=?", (aid,))  # every other device signs in with the password
+        logging.info("password set: %s", nick)
+        return OK, self.new_device(aid, device, ip, now), nick, role
+
+    def mail_otp(self, email, nick, otp, new):
+        name = self.server_name or "Fight Night Round 2"
+        lines = [
+            "Hi %s," % nick, "",
+            ("Welcome to %s." % name) if new else ("Here is your code for %s." % name), "",
+            "Your code: %s %s" % (otp[:3], otp[3:]), "",
+            "Type it in the game, then choose your password. It works for %d minutes." % OTP_MINUTES,
+            "If you did not ask for this, you can ignore this email.",
+        ]
+        if self.support:
+            lines += ["", "Lost access to this email address? Write to %s." % self.support]
+        return self.mailer.send(email, "Your code for %s: %s" % (name, otp), "\n".join(lines))
+
     def account_id(self, email):
         row = self.by_email(email)
         return row[0] if row else None
@@ -330,7 +475,7 @@ class Accounts:
         if not row:
             raise ValueError("no such account: %s" % email)
         code = new_code()
-        self.db.execute("UPDATE accounts SET code_hash=?, bad_codes=0, locked_until=0 WHERE id=?",
+        self.db.execute("UPDATE accounts SET code_hash=?, pw_hash=NULL, bad_codes=0, locked_until=0 WHERE id=?",
                         (self.hash(b"code", code.encode()), row[0]))
         self.db.execute("DELETE FROM devices WHERE account=?", (row[0],))
         return code

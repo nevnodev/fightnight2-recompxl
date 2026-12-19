@@ -4,6 +4,8 @@
 // right stick). SHOT takes a screenshot (as F12, Windows only) each time it appears in the file. SET:key=value (the README's
 // shots, one paused replay frame at each setting) changes a setting at once, not saved, each time it appears: render
 // (percent), msaa (0-3), edge (off fxaa smaa), sharpen (percent), aspect (0 screen, 1 4:3, 2 16:9, 3 fill), hud (0 1).
+// CHARS:text types text into an online popup's box (as the keyboard would), once each time it appears; OKKEY and
+// CANCELKEY press Enter and Escape there.
 #include <algorithm>
 #include <cstring>
 #include <atomic>
@@ -113,6 +115,8 @@ void TestPad(int port, input::Pad& pad) {
     }
 }
 
+void OnlineTypeTest(const std::string& text);  // src/game/menus.cpp
+
 namespace {
 void FilePad(input::Pad& pad) {
     static const char* path = std::getenv("FN2_PAD_FILE");
@@ -128,8 +132,8 @@ void FilePad(input::Pad& pad) {
         bool shot_now = false;
         std::vector<std::string> sets;
         if (std::FILE* f = std::fopen(path, "r")) {
-            char w[16];
-            while (std::fscanf(f, "%15s", w) == 1) {
+            char w[96];
+            while (std::fscanf(f, "%95s", w) == 1) {
                 const std::string k = w;
                 static const std::pair<const char*, int> kNames[] = {
                     {"UP", input::kUp},     {"DOWN", input::kDown}, {"LEFT", input::kLeft}, {"RIGHT", input::kRight},
@@ -150,7 +154,8 @@ void FilePad(input::Pad& pad) {
                 if (k == "RSU") ry = 32767;
                 if (k == "RSD") ry = -32767;
                 if (k == "SHOT") shot_now = true;
-                if (k.rfind("SET:", 0) == 0) sets.push_back(k.substr(4));
+                if (k.rfind("SET:", 0) == 0 || k.rfind("CHARS:", 0) == 0) sets.push_back(k);
+                if (k == "OKKEY" || k == "CANCELKEY") sets.push_back(k == "OKKEY" ? "CHARS:\r" : "CHARS:\x1b");
             }
             std::fclose(f);
         }
@@ -159,8 +164,13 @@ void FilePad(input::Pad& pad) {
 #endif
         shot = shot_now;
         static std::vector<std::string> sets_before;
-        for (const std::string& kv : sets) {
-            if (std::find(sets_before.begin(), sets_before.end(), kv) != sets_before.end()) continue;
+        for (const std::string& kv0 : sets) {
+            if (std::find(sets_before.begin(), sets_before.end(), kv0) != sets_before.end()) continue;
+            if (kv0.rfind("CHARS:", 0) == 0) {
+                OnlineTypeTest(kv0.substr(6));
+                continue;
+            }
+            const std::string kv = kv0.substr(4);
             const size_t eq = kv.find('=');
             if (eq == std::string::npos) continue;
             const std::string key = kv.substr(0, eq), v = kv.substr(eq + 1);

@@ -5,6 +5,7 @@ Python 3.8+, standard library plus the "cryptography" package for accounts (Ubun
 run one; the game asks the player for a server's address.
 
   python3 fn2_server.py --name "My Server" [--port 41960] [--bind 0.0.0.0] [--state DIR] [--open]
+                        [--auth none|code|offer|password] [--register open|closed]
   python3 fn2_server.py account list | new EMAIL NICK | role EMAIL owner|admin|player | ban EMAIL [--reason ..] |
                         unban EMAIL | code EMAIL | remove EMAIL                       (player accounts, see fn2_accounts.py)
   python3 fn2_server.py invite new [--note "who it is for"] | list | revoke CODE   (protocol 2 invite codes)
@@ -32,7 +33,17 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x1C ADMIN_ACT    account u32, action u8 (1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player;
                     4 and 5 the owner's only, 6 a new FN code shown to the admin), reason -> 0x13 RESULT (+ the code, for 6)
   0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged) -> 0x13 RESULT
-  WELCOME ends with the server's welcome message (a string), when it has one.
+  0x1E SIGN_IN_PW   email, password, device (16)  -> 0x16 WELCOME
+  0x1F MAIL_CODE    email                         -> 0x13 RESULT   (a six-digit one-time code by email, to set a password)
+  0x22 SET_PASSWORD email, one-time code, password, device (16) -> 0x16 WELCOME (signs in; the code may be empty on a
+                    server that sends no email, for the account this game key signed in or registered as, with no
+                    password yet)
+  0x23 GUEST        nickname                      -> 0x16 WELCOME  (--auth none: no accounts, a nickname only)
+  WELCOME ends with the server's welcome message (a string), then a byte: 1 set a password now (nothing else is
+  allowed until then), 2 the server offers passwords and this account has none. SIGN_IN and RESUME end with a
+  features byte (1: the game knows passwords; a game without it gets NEED_UPDATE where passwords are required).
+  EMAIL_R ends with a byte: 1 the account has a password. INFO3_R's flags: 1 accounts, 2 emails, 4 passwords,
+  8 passwords required, 16 nicknames only (no accounts), 32 no new accounts from the game.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
@@ -98,6 +109,10 @@ DEFAULT_STATE = "/var/lib/fn2-server"
 INFO3, INFO3_R, SEALED_C, SEALED_S = 9, 10, 0x20, 0x21
 CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST, FIGHTS, \
     PLAYERS_ASK, PLAYERS, ADMIN_ACT, SET_SERVER = range(0x10, 0x1E)
+SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST = 0x1E, 0x1F, 0x22, 0x23
+F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED = 1, 2, 4, 8, 16, 32  # INFO3_R flags
+C_PASSWORDS = 1           # the game's features byte (after SIGN_IN's and RESUME's device): it knows passwords
+W_MUST_SET, W_MAY_SET = 1, 2  # WELCOME's last byte: set a password now (password mode) / one may be set (offer)
 PLAYERS_PAGE = 8
 LIST_BYTES = 420         # a FIGHTS answer's fights fit in this much (the rest on the next page)
 E_SIGN_IN = 6
@@ -136,6 +151,8 @@ class GameKey:
     def __init__(self, key):
         self.aead = ChaCha20Poly1305(key)
         self.account, self.nick, self.role = None, "", 0
+        self.registered = None        # the account this game key registered (sets its password next, with no email)
+        self.must_set = False         # signed in with an FN code where passwords are required: nothing else until set
         self.seen = time.monotonic()
 
     def seal(self, msg):
@@ -221,7 +238,7 @@ class Session:
 
 
 class Server(asyncio.DatagramProtocol):
-    def __init__(self, name, invites, accounts=None, key=None):
+    def __init__(self, name, invites, accounts=None, key=None, auth=acc.AUTH_CODE, closed=False):
         self.name = name.encode("utf-8")[:60]
         self.invites = invites
         self.accounts = accounts      # protocol 3 (None: protocol 2 only)
@@ -231,6 +248,9 @@ class Server(asyncio.DatagramProtocol):
         self.answers = {}             # (client public, request id) -> [sealed answer or None while working, time]
         self.worker = concurrent.futures.ThreadPoolExecutor(max_workers=1)  # the accounts file, mail
         self.welcome = ""             # said after signing in (the owner sets it in the game)
+        self.auth = auth              # how players sign in (--auth)
+        self.closed = closed          # no new accounts from the game (--register closed)
+        self.guests = 0               # nickname-only players so far (--auth none): their made-up account numbers
         if accounts:                  # the owner's name and welcome, set in the game, win over --name
             stored = accounts.meta("name")
             if stored:
@@ -387,9 +407,24 @@ class Server(asyncio.DatagramProtocol):
             return
         (nonce,) = struct.unpack_from("<I", data, 5)
         players = len(self.by_host) + 2 * len(self.sessions)
-        self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies),
-                                             1 | (2 if self.accounts and self.accounts.mailer.kind == "smtp" else 0)) + self.pub
+        self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies), self.flags()) + self.pub
                   + bytes([len(self.name)]) + self.name, addr)
+
+    def flags(self):
+        if self.auth == acc.AUTH_NONE:
+            return F_GUESTS
+        f = F_ACCOUNTS | (F_EMAILS if self.accounts and self.accounts.emails() else 0) | (F_CLOSED if self.closed else 0)
+        if self.auth in (acc.AUTH_OFFER, acc.AUTH_PASSWORD):
+            f |= F_PASSWORDS | (F_PASSWORDS_ONLY if self.auth == acc.AUTH_PASSWORD else 0)
+        return f
+
+    def welcome_msg(self, rid, status, token, role, nick, gkey):
+        flag = W_MUST_SET if gkey.must_set else 0
+        if status == acc.OK and not flag and self.auth == acc.AUTH_OFFER and gkey.account and gkey.account > 0 \
+                and not self.accounts.has_password(gkey.account):
+            flag = W_MAY_SET
+        return struct.pack("<BIB", WELCOME, rid, status) + (token or bytes(16)) + bytes([role]) + put_str(nick, 40) \
+            + put_str(self.welcome, 200) + bytes([flag])
 
     def on_sealed(self, data, addr):
         if len(data) < 5 + 32 + 12 + 16 + 5:
@@ -414,7 +449,7 @@ class Server(asyncio.DatagramProtocol):
         (rid,) = struct.unpack_from("<I", msg, 1)
         body = msg[5:]
         if kind in (HOST, JOIN, BYE, LIST):
-            if gkey.account is None:
+            if gkey.account is None or gkey.must_set and kind != BYE:
                 return self.error(rid, E_SIGN_IN, addr, gkey)
             if kind == LIST:
                 return self.on_list(rid, body, addr, gkey)
@@ -426,8 +461,11 @@ class Server(asyncio.DatagramProtocol):
             return self.on_bye(body, addr)
         if kind in (PLAYERS_ASK, ADMIN_ACT, SET_SERVER) and (gkey.account is None or gkey.role < acc.ADMIN):
             return self.send(gkey.seal(struct.pack("<BIBI", RESULT, rid, acc.NOT_ALLOWED, 0)), addr)
-        if kind not in (CHECK_EMAIL, REGISTER, NEW_CODE, SIGN_IN, RESUME, PLAYERS_ASK, ADMIN_ACT, SET_SERVER):
+        if kind not in (CHECK_EMAIL, REGISTER, NEW_CODE, SIGN_IN, RESUME, PLAYERS_ASK, ADMIN_ACT, SET_SERVER,
+                        SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST):
             return
+        if (kind == GUEST) != (self.auth == acc.AUTH_NONE) or gkey.must_set and kind in (PLAYERS_ASK, ADMIN_ACT, SET_SERVER):
+            return self.send(gkey.seal(struct.pack("<BIBI", RESULT, rid, acc.NOT_ALLOWED, 0)), addr)
         done = self.answers.get((cpub, rid))
         if done:
             if done[0]:
@@ -458,36 +496,94 @@ class Server(asyncio.DatagramProtocol):
         try:
             if kind == CHECK_EMAIL:
                 email, _ = get_str(body, 0)
-                status, nick = await run(a.check_email, email)
-                answer = struct.pack("<BIB", EMAIL_R, rid, status) + put_str(nick, 40)
+                status, nick, has_pw = await run(a.check_email, email)
+                answer = struct.pack("<BIB", EMAIL_R, rid, status) + put_str(nick, 40) + bytes([1 if has_pw else 0])
             elif kind in (REGISTER, NEW_CODE):
                 email, at = get_str(body, 0)
-                if kind == REGISTER:
+                if kind == REGISTER and self.closed:
+                    status, wait = acc.REGISTER_CLOSED, 0
+                elif kind == REGISTER:
                     nick, _ = get_str(body, at)
                     status, wait = await run(a.register, email, nick, ip)
+                    if status == acc.OK:
+                        gkey.registered = await run(a.account_id, email)
                 else:
                     status, wait = await run(a.new_code, email)
                 answer = struct.pack("<BIBI", RESULT, rid, status, wait)
             elif kind == SIGN_IN:
                 email, at = get_str(body, 0)
                 code, at = get_str(body, at)
-                device = body[at:at + 16]
-                status, token, nick, role = await run(a.sign_in, email, code, device, ip)
+                device, features = body[at:at + 16], body[at + 16] if len(body) > at + 16 else 0
+                if self.auth == acc.AUTH_PASSWORD and not features & C_PASSWORDS:
+                    status, token, nick, role = acc.NEED_UPDATE, b"", "", 0
+                else:
+                    status, token, nick, role = await run(a.sign_in, email, code, device, ip)
                 if status in (acc.BAD_CODE, acc.LOCKED):
                     self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
                 if status == acc.OK:
                     gkey.account, gkey.nick, gkey.role = await run(a.account_id, email), nick, role
-                answer = struct.pack("<BIB", WELCOME, rid, status) + (token or bytes(16)) + bytes([role]) + put_str(nick, 40) \
-                    + put_str(self.welcome, 200)
+                    gkey.must_set = self.auth == acc.AUTH_PASSWORD and not await run(a.has_password, gkey.account)
+                answer = self.welcome_msg(rid, status, token, role, nick, gkey)
             elif kind == RESUME:
-                token, device = body[:16], body[16:32]
+                token, device, features = body[:16], body[16:32], body[32] if len(body) > 32 else 0
                 if len(token) < 16 or len(device) < 16:
                     return
-                status, nick, role, aid = await run(a.resume, token, device, ip)
+                if self.auth == acc.AUTH_PASSWORD and not features & C_PASSWORDS:
+                    status, nick, role, aid = acc.NEED_UPDATE, "", 0, 0
+                else:
+                    status, nick, role, aid = await run(a.resume, token, device, ip)
                 if status == acc.OK:
                     gkey.account, gkey.nick, gkey.role = aid, nick, role
-                answer = struct.pack("<BIB", WELCOME, rid, status) + bytes(16) + bytes([role]) + put_str(nick, 40) \
-                    + put_str(self.welcome, 200)
+                    gkey.must_set = self.auth == acc.AUTH_PASSWORD and not await run(a.has_password, aid)
+                answer = self.welcome_msg(rid, status, b"", role, nick, gkey)
+            elif kind == SIGN_IN_PW:
+                email, at = get_str(body, 0)
+                password, at = get_str(body, at)
+                device = body[at:at + 16]
+                if len(device) < 16 or not a.passwords():
+                    status, token, nick, role = acc.NOT_ALLOWED, b"", "", 0
+                else:
+                    status, token, nick, role = await run(a.sign_in_password, email, password, device, ip)
+                if status in (acc.BAD_PASSWORD, acc.LOCKED):
+                    self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
+                if status == acc.OK:
+                    gkey.account, gkey.nick, gkey.role, gkey.must_set = await run(a.account_id, email), nick, role, False
+                answer = self.welcome_msg(rid, status, token, role, nick, gkey)
+            elif kind == MAIL_CODE:
+                email, _ = get_str(body, 0)
+                status, wait = await run(a.mail_one_time, email) if a.passwords() else (acc.NOT_ALLOWED, 0)
+                answer = struct.pack("<BIBI", RESULT, rid, status, wait)
+            elif kind == SET_PASSWORD:
+                email, at = get_str(body, 0)
+                otp, at = get_str(body, at)
+                password, at = get_str(body, at)
+                device = body[at:at + 16]
+                if len(device) < 16 or not a.passwords():
+                    status, token, nick, role = acc.NOT_ALLOWED, b"", "", 0
+                else:
+                    mine = gkey.account if gkey.account and gkey.account > 0 else gkey.registered
+                    status, token, nick, role = await run(a.set_password, email, otp, password, device, ip, mine)
+                if status == acc.BAD_CODE:
+                    self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
+                if status == acc.OK:
+                    gkey.account, gkey.nick, gkey.role, gkey.must_set = await run(a.account_id, email), nick, role, False
+                answer = self.welcome_msg(rid, status, token, role, nick, gkey)
+            elif kind == GUEST:
+                nick, at = get_str(body, 0)
+                nick = nick.strip()
+                taken = {g.nick.lower() for g in self.gkeys.values() if g is not gkey and g.account}
+                if not a.nick_ok(nick):
+                    status = acc.NICK_BAD
+                elif nick.lower() in taken:
+                    status = acc.NICK_TAKEN
+                else:
+                    status = acc.OK
+                    if not (gkey.account and gkey.account < 0):
+                        self.guests += 1
+                        gkey.account = -self.guests
+                    gkey.nick, gkey.role = nick, acc.PLAYER
+                    logging.info("guest %s from %s", nick, ip)
+                answer = self.welcome_msg(rid, status, b"", acc.PLAYER, nick if status == acc.OK else "", gkey)
             elif kind == PLAYERS_ASK:
                 (first,) = struct.unpack_from("<H", body)
                 total, rows = await run(a.page, first, PLAYERS_PAGE)
@@ -599,7 +695,7 @@ def server_key(state):
 def open_accounts(args):
     return acc.Accounts(os.path.join(args.state, "accounts.db"), server_name=args.name,
                         support=os.environ.get("FN2_SERVER_SUPPORT", ""),
-                        ip_bits=int(os.environ.get("FN2_SERVER_IP_BITS", "16")))
+                        ip_bits=int(os.environ.get("FN2_SERVER_IP_BITS", "16")), auth=getattr(args, "auth", acc.AUTH_CODE))
 
 
 async def serve(args):
@@ -609,12 +705,15 @@ async def serve(args):
         logging.warning("the cryptography package is missing: protocol 2 (invite codes) only, no accounts")
         server = Server(args.name, invites)
     else:
-        server = Server(args.name, invites, open_accounts(args), server_key(args.state))
+        server = Server(args.name, invites, open_accounts(args), server_key(args.state), args.auth,
+                        args.register == "closed")
     loop = asyncio.get_running_loop()
     await loop.create_datagram_endpoint(lambda: server, local_addr=(args.bind, args.port))
     logging.info("%s: UDP %s:%d, protocol 2 %s, protocol 3 %s", args.name, args.bind, args.port,
                  "open to everyone" if args.open else "invite codes from " + args.invites,
-                 "accounts in " + args.state if server.accounts else "off")
+                 ("accounts in %s, sign-in: %s, registration %s, email %s" % (
+                     args.state, args.auth, args.register, "on" if server.accounts.emails() else "off"))
+                 if server.accounts else "off")
     await server.sweep()
 
 
@@ -703,6 +802,11 @@ def main():
     ap.add_argument("--bind", default=os.environ.get("FN2_SERVER_BIND", "0.0.0.0"))
     ap.add_argument("--open", action="store_true", default=os.environ.get("FN2_SERVER_OPEN") == "1",
                     help="no invite codes: anyone may use the server")
+    ap.add_argument("--auth", choices=acc.AUTH_MODES, default=os.environ.get("FN2_SERVER_AUTH", acc.AUTH_CODE),
+                    help="how players sign in: none (a nickname, no accounts), code (email and FN code), offer "
+                         "(FN codes, passwords offered), password (email and password; FN code accounts move over)")
+    ap.add_argument("--register", choices=["open", "closed"], default=os.environ.get("FN2_SERVER_REGISTER", "open"),
+                    help="closed: no new accounts from the game, only ones you make (account new)")
     args = ap.parse_args()
     args.invites = args.invites or os.path.join(args.state, "invites.json")
     if args.cmd == "invite":

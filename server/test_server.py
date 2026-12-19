@@ -73,6 +73,155 @@ def outbox_code(path, email):
     return acc.norm_code(re.search(r"Your FN code: (\S+)", mails[-1]).group(1))
 
 
+def outbox_otp(path, email):
+    text = open(path, encoding="utf-8").read()
+    mails = [m for m in text.split("\n.\n") if ("To: %s\n" % email) in m]
+    return re.search(r"Your code: (\d{3}) (\d{3})", mails[-1]).expand(r"\1\2")
+
+
+def start(state, port, *extra, mail=True):
+    env = dict(os.environ, FN2_MAIL="log", FN2_MAIL_OUTBOX=os.path.join(state, "outbox.txt") if mail else "")
+    srv = subprocess.Popen([sys.executable, os.path.join(HERE, "fn2_server.py"), "--name", "Test", "--port", str(port),
+                            "--bind", "127.0.0.1", "--state", state] + list(extra), env=env)
+    time.sleep(1.5)
+    return srv, env
+
+
+def welcome_flag(st):
+    n = st[23]
+    return st[24 + n + 1 + st[24 + n]]
+
+
+def passwords():
+    """password mode: an FN code account moves over, a new player, a forgotten password, an old game refused"""
+    global PORT
+    PORT += 1
+    state = tempfile.mkdtemp()
+    outbox = os.path.join(state, "outbox.txt")
+    env = dict(os.environ, FN2_MAIL="log")
+    out = subprocess.run([sys.executable, os.path.join(HERE, "fn2_server.py"), "--state", state, "account", "new",
+                          "nev@example.com", "NevEd"], capture_output=True, text=True, env=env).stdout
+    code = acc.norm_code(re.search(r"FN code (\S+)", out).group(1))
+    srv, env = start(state, PORT, "--auth", "password")
+    try:
+        g = Game()
+        assert g.info()[1] == 1 | 2 | 4 | 8
+        st = g.ask(0x10, s8("nev@example.com"), 0x11)
+        assert st[5] == acc.OK and st[-1] == 0, st  # no password yet
+        st = g.ask(0x15, s8("nev@example.com") + s8(code) + g.device, 0x16)  # an older game: no features byte
+        assert st[5] == acc.NEED_UPDATE, st
+        st = g.ask(0x15, s8("nev@example.com") + s8(code) + g.device + bytes([1]), 0x16)
+        assert st[5] == acc.OK and welcome_flag(st) == 1, st  # signed in, a password to set first
+        st = g.ask(0x18, struct.pack("<IB", 2, 0))
+        assert st[0] == 7 and st[5] == 6, st  # nothing else until then
+        st = g.ask(0x22, s8("nev@example.com") + s8("") + s8("hunter22!") + g.device, 0x16)
+        assert st[5] == acc.BAD_CODE, st  # this server emails: a code needed
+        st = g.ask(0x1F, s8("nev@example.com"), 0x13)
+        assert st[5] == acc.OK, st
+        otp = outbox_otp(outbox, "nev@example.com")
+        st = g.ask(0x22, s8("nev@example.com") + s8(otp) + s8("short") + g.device, 0x16)
+        assert st[5] == acc.PASSWORD_WEAK, st
+        st = g.ask(0x22, s8("nev@example.com") + s8(otp[:3] + " " + otp[3:]) + s8("hunter22!") + g.device, 0x16)
+        assert st[5] == acc.OK and welcome_flag(st) == 0, st
+        st = g.ask(0x18, struct.pack("<IB", 2, 0), 0x19)
+        assert st[5] == 0, st
+        st = g.ask(0x10, s8("nev@example.com"), 0x11)
+        assert st[-1] == 1, st
+        g2 = Game()
+        g2.info()
+        st = g2.ask(0x15, s8("nev@example.com") + s8(code) + g2.device + bytes([1]), 0x16)
+        assert st[5] == acc.BAD_CODE, st  # the FN code no longer works
+        st = g2.ask(0x1E, s8("nev@example.com") + s8("wrong-pass") + g2.device, 0x16)
+        assert st[5] == acc.BAD_PASSWORD, st
+        st = g2.ask(0x1E, s8("nev@example.com") + s8("hunter22!") + g2.device, 0x16)
+        assert st[5] == acc.OK and st[24:29] == b"NevEd", st
+        token = st[6:22]
+        g3 = Game()
+        g3.device = g2.device
+        g3.info()
+        st = g3.ask(0x17, token + g3.device + bytes([1]), 0x16)
+        assert st[5] == acc.OK and welcome_flag(st) == 0, st
+        # a new player: a one-time code by email, then a password
+        st = g3.ask(0x12, s8("sam@example.com") + s8("Sam"), 0x13)
+        assert st[5] == acc.OK, st
+        assert "FN code" not in open(outbox).read().split("sam@example.com")[-1]
+        otp = outbox_otp(outbox, "sam@example.com")
+        st = g3.ask(0x22, s8("sam@example.com") + s8("000000" if otp != "000000" else "111111") + s8("password1")
+                    + g3.device, 0x16)
+        assert st[5] == acc.BAD_CODE, st
+        st = g3.ask(0x22, s8("sam@example.com") + s8(otp) + s8("password1") + g3.device, 0x16)
+        assert st[5] == acc.OK and st[24:27] == b"Sam", st
+        # forgotten: another code (not too often), then a new password
+        st = g3.ask(0x1F, s8("sam@example.com"), 0x13)
+        assert st[5] == acc.EMAIL_SOON, st
+        print("passwords OK")
+    finally:
+        srv.terminate()
+        srv.wait()
+    # the same accounts, a server that sends no email, with no new players from the game
+    PORT += 1
+    srv, env = start(state, PORT, "--auth", "password", "--register", "closed", mail=False)
+    try:
+        g = Game()
+        assert g.info()[1] == 1 | 4 | 8 | 32
+        st = g.ask(0x12, s8("new@example.com") + s8("Newbie"), 0x13)
+        assert st[5] == acc.REGISTER_CLOSED, st
+        st = g.ask(0x1E, s8("sam@example.com") + s8("password1") + g.device, 0x16)
+        assert st[5] == acc.OK, st
+        print("no email, closed OK")
+    finally:
+        srv.terminate()
+        srv.wait()
+    # offer mode with no email: a new player sets a password at once; an FN code player may set one
+    PORT += 1
+    state = tempfile.mkdtemp()
+    srv, env = start(state, PORT, "--auth", "offer", mail=False)
+    try:
+        g = Game()
+        assert g.info()[1] == 1 | 4
+        st = g.ask(0x12, s8("kid@example.com") + s8("Kid"), 0x13)
+        assert st[5] == acc.OK, st
+        other = Game()
+        other.info()
+        st = other.ask(0x22, s8("kid@example.com") + s8("") + s8("password9") + other.device, 0x16)
+        assert st[5] == acc.BAD_CODE, st  # not the game that registered it
+        st = g.ask(0x22, s8("kid@example.com") + s8("") + s8("password9") + g.device, 0x16)
+        assert st[5] == acc.OK, st
+        st = g.ask(0x22, s8("kid@example.com") + s8("") + s8("password0") + g.device, 0x16)
+        assert st[5] == acc.BAD_CODE, st  # once only, without a code
+        out = subprocess.run([sys.executable, os.path.join(HERE, "fn2_server.py"), "--state", state, "account", "new",
+                              "old@example.com", "Oldie"], capture_output=True, text=True, env=env).stdout
+        old = acc.norm_code(re.search(r"FN code (\S+)", out).group(1))
+        st = other.ask(0x15, s8("old@example.com") + s8(old) + other.device, 0x16)  # an older game is fine here
+        assert st[5] == acc.OK and welcome_flag(st) == 2, st
+        print("offer OK")
+    finally:
+        srv.terminate()
+        srv.wait()
+    # no accounts: a nickname only
+    PORT += 1
+    srv, env = start(tempfile.mkdtemp(), PORT, "--auth", "none", mail=False)
+    try:
+        g, h = Game(), Game()
+        assert g.info()[1] == 16 and h.info()
+        st = g.ask(0x10, s8("x@example.com"), 0x13)
+        assert st[5] == acc.NOT_ALLOWED, st
+        st = g.ask(0x23, s8("Rocky"), 0x16)
+        assert st[5] == acc.OK and st[24:29] == b"Rocky", st
+        st = h.ask(0x23, s8("rocky"), 0x16)
+        assert st[5] == acc.NICK_TAKEN, st
+        st = h.ask(0x23, s8("Apollo"), 0x16)
+        assert st[5] == acc.OK, st
+        st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 5]), 3658) + s8("3 ROUNDS"), 4)
+        lobby = st[5:9]
+        st = h.ask(5, struct.pack("<I4s4sH", 2, lobby, bytes([192, 168, 1, 6]), 3658), 6)
+        assert st[23:28] == b"Rocky", st
+        print("guests OK")
+    finally:
+        srv.terminate()
+        srv.wait()
+
+
 def main():
     assert acc.same_area("10.1.2.3", "10.1.200.9", 16) and not acc.same_area("10.1.2.3", "10.2.2.3", 16)
     a = acc.Accounts(":memory:" if False else os.path.join(tempfile.mkdtemp(), "a.db"))
@@ -87,7 +236,7 @@ def main():
     try:
         time.sleep(1.5)
         g = Game()
-        assert g.info() == (3, 1, "Test")
+        assert g.info() == (3, 3, "Test")  # accounts, emails (the test outbox)
         st = g.ask(0x10, s8("Nev@Example.com"))
         assert st[5] == acc.NO_ACCOUNT, st
         st = g.ask(0x12, s8("nev@example.com") + s8("NevEd"))
@@ -190,11 +339,12 @@ def main():
         g6.info()
         st = g6.ask(0x15, s8("sam@example.com") + s8(sam_code) + g6.device, 0x16)
         n = st[23]
-        assert st[24 + n + 1:].decode() == "Welcome to the ring!", st
-        print("ALL OK")
+        assert st[24 + n + 1:-1].decode() == "Welcome to the ring!", st
     finally:
         srv.terminate()
         srv.wait()
+    passwords()
+    print("ALL OK")
 
 
 if __name__ == "__main__":

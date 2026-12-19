@@ -415,11 +415,15 @@ void Random(void* out, size_t n);
 namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
-                 JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet };
+                 JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
-enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer };
+enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
-                 kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed };
+                 kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed, kBadPassword,
+                 kNeedUpdate, kPasswordWeak, kRegisterClosed };
+// the server's INFO3_R flags (fn2_server.py): how its players sign in, as its owner chose
+enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, kfClosed = 32 };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the sixth row did
@@ -434,6 +438,12 @@ int g_role = 0;                 // 2 owner, 1 admin
 Ask g_ask = Ask::None;
 Pop g_message_next = Pop::None; // where Pop::Message's OK goes
 std::string g_fn_note;          // EnterFn's first words ("WELCOME BACK, ...")
+bool g_has_pw = false;          // the account signing in has a password (the server's EMAIL_R)
+bool g_again = false;           // signing in again: a new device or place
+std::string g_otp;              // the emailed one-time code typed (empty: none, on a server that sends no email)
+std::string g_pw1;              // the new password, typed once (NewPw), till it is typed again (NewPw2)
+bool g_show_pw = false;         // Ctrl+R: the password's letters shown and read, not stars
+bool g_offered = false;         // this run: the server's offer of a password already made
 struct Fight { std::string code, nick, rules; };
 std::vector<Fight> g_fights;     // the server's join list, a page of it
 size_t g_fight = 0;              // the one shown (g_fights.size(): the end of the page)
@@ -498,12 +508,20 @@ const char* kFnChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";  // FN codes (no I, O
 const char* kEmailChars = "abcdefghijklmnopqrstuvwxyz0123456789@._-+";
 const char* kNickChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-";
 const char* kTextChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,!?'&-:()";
+const char* kPwChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+const char* kDigits = "0123456789";
+bool IsPw(Pop p) { return p == Pop::EnterPw || p == Pop::NewPw || p == Pop::NewPw2; }
 const char* EntrySet() {
     switch (g_up) {
     case Pop::EnterCode: return kCodeLetters;
     case Pop::EnterFn: return kFnChars;
     case Pop::EnterEmail: return kEmailChars;
-    case Pop::EnterNick: return kNickChars;
+    case Pop::EnterNick:
+    case Pop::EnterGuest: return kNickChars;
+    case Pop::EnterPw:
+    case Pop::NewPw:
+    case Pop::NewPw2: return kPwChars;
+    case Pop::EnterOtp: return kDigits;
     case Pop::EnterServerName:
     case Pop::EnterWelcome: return kTextChars;
     default: return kAddrChars;
@@ -514,7 +532,12 @@ size_t EntryMax() {
     case Pop::EnterCode: return 4;
     case Pop::EnterFn: return 8;
     case Pop::EnterEmail: return 80;
-    case Pop::EnterNick: return 16;
+    case Pop::EnterNick:
+    case Pop::EnterGuest: return 16;
+    case Pop::EnterPw:
+    case Pop::NewPw:
+    case Pop::NewPw2: return 64;
+    case Pop::EnterOtp: return 6;
     case Pop::EnterServerName: return 40;
     case Pop::EnterWelcome: return 150;
     default: return 21;
@@ -623,7 +646,35 @@ Pop AskSignIn(const std::string& code) {
     PutStr(f, code);
     const auto dev = DeviceId();
     f.insert(f.end(), dev.begin(), dev.end());
+    f.push_back(1);  // this game knows passwords
     return StartAsk(Ask::SignIn, 0x15, f);
+}
+Pop AskSignInPw(const std::string& password) {
+    std::vector<uint8_t> f;
+    PutStr(f, g_email);
+    PutStr(f, password);
+    const auto dev = DeviceId();
+    f.insert(f.end(), dev.begin(), dev.end());
+    return StartAsk(Ask::SignInPw, 0x1E, f);
+}
+Pop AskSetPw(const std::string& password) {
+    std::vector<uint8_t> f;
+    PutStr(f, g_email);
+    PutStr(f, g_otp);
+    PutStr(f, password);
+    const auto dev = DeviceId();
+    f.insert(f.end(), dev.begin(), dev.end());
+    return StartAsk(Ask::SetPw, 0x22, f);
+}
+Pop AskMailCode() {
+    std::vector<uint8_t> f;
+    PutStr(f, g_email);
+    return StartAsk(Ask::MailCode, 0x1F, f);
+}
+// a password to set: first the code the server emails (one that sends none: straight to the password)
+Pop StartPassword() {
+    g_otp.clear(), g_pw1.clear(), g_entry.clear();
+    return net::OnlineFlags() & kfEmails ? AskMailCode() : Pop::NewPw;
 }
 Pop AskList(int first) {
     std::vector<uint8_t> f;
@@ -933,6 +984,7 @@ Pop AskResume() {
     std::vector<uint8_t> f = Unhex(g_pass);
     const auto dev = DeviceId();
     f.insert(f.end(), dev.begin(), dev.end());
+    f.push_back(1);  // this game knows passwords
     return StartAsk(Ask::Resume, 0x17, f);
 }
 Pop Say(const std::string& text, Pop next) {
@@ -943,6 +995,50 @@ Pop Say(const std::string& text, Pop next) {
 std::string Wait(uint32_t seconds) {
     if (seconds >= 3600) return std::to_string((seconds + 1800) / 3600) + " HOURS";
     return std::to_string((seconds + 59) / 60) + " MINUTES";
+}
+// a WELCOME (signed in, or not): what to show next
+Pop Welcomed(const std::vector<uint8_t>& a, Ask was) {
+    const uint8_t st = a.empty() ? 255 : a[0];
+    const auto str_at = [&](size_t at) {
+        return at < a.size() ? std::string((const char*)a.data() + at + 1, std::min<size_t>(a[at], a.size() - at - 1)) : std::string();
+    };
+    if (st == kOk) {
+        if (was != Ask::Resume && was != Ask::Guest && a.size() >= 17) g_pass = ToHex(a.data() + 1, 16);
+        g_role = a.size() >= 18 ? a[17] : 0;
+        g_nick = str_at(18);
+        g_welcome = a.size() > 18 ? str_at(19 + a[18]) : std::string();
+        g_server_welcome = g_welcome;
+        SaveServer();
+        const size_t wl = 19u + (a.size() > 18 ? a[18] : 0);
+        const uint8_t flag = wl < a.size() && wl + 1 + a[wl] < a.size() ? a[wl + 1 + a[wl]] : 0;
+        if (flag == 1) return Pop::MoveOver;  // passwords required: this account moves over first
+        if (flag == 2 && !g_offered) return g_offered = true, Pop::OfferPw;
+        Speak(((was == Ask::Resume ? "Welcome back, " : was == Ask::SetPw ? "Password saved. Welcome, " : "Signed in. Welcome, ") +
+               g_nick + ".").c_str());
+        return Pop::Online;
+    }
+    if (st == kSignInAgain || st == kNotSignedIn) {
+        g_pass.clear();
+        SaveServer();
+        g_entry.clear();
+        if (g_email.empty()) return Pop::EnterEmail;
+        g_again = true;  // password or FN code: the server says which this account has
+        std::vector<uint8_t> f;
+        PutStr(f, g_email);
+        return StartAsk(Ask::Check, 0x10, f);
+    }
+    if (st == kBadCode) {
+        g_entry.clear();
+        g_fn_note = "";
+        return Say("THAT FN CODE IS NOT RIGHT. CHECK THE EMAIL AND TRY AGAIN.", Pop::EnterFn);
+    }
+    if (st == kLocked) return Say("TOO MANY WRONG TRIES: THIS ACCOUNT IS LOCKED FOR 15 MINUTES.", Pop::None);
+    if (st == kNeedUpdate) return Say("THIS SERVER NEEDS A NEWER VERSION OF THE GAME.", Pop::None);
+    if (st == kNoAccount) {
+        g_entry = g_email;
+        return Say("THE SERVER DOES NOT KNOW THAT EMAIL ANY MORE. REGISTER AGAIN.", Pop::EnterEmail);
+    }
+    return Say("THE SERVER DID NOT ACCEPT THE SIGN-IN.", Pop::None);
 }
 // the server answered g_ask: what to show next
 Pop Answered(const std::vector<uint8_t>& a) {
@@ -958,17 +1054,29 @@ Pop Answered(const std::vector<uint8_t>& a) {
     case Ask::Check:
         if (st == kOk) {
             g_nick = str_at(1);
-            g_fn_note = "WELCOME BACK, " + g_nick + ". ";
-            Speak(("Welcome back, " + g_nick + ".").c_str());
+            g_has_pw = a.size() > 2u + a[1] && a[2 + a[1]] & 1;
+            g_fn_note = g_again ? "THIS LOOKS LIKE A NEW DEVICE OR A NEW PLACE: SIGN IN AGAIN. " : "WELCOME BACK, " + g_nick + ". ";
+            if (!g_again) Speak(("Welcome back, " + g_nick + ".").c_str());
+            g_again = false;
             g_entry.clear();
-            return Pop::EnterFn;
+            return g_has_pw && net::OnlineFlags() & kfPasswords ? Pop::EnterPw : Pop::EnterFn;
         }
+        g_again = false;
+        if (st == kNoAccount && net::OnlineFlags() & kfClosed)
+            return Say("THIS SERVER ISN'T TAKING NEW PLAYERS. ASK ITS OWNER FOR AN ACCOUNT.", Pop::EnterEmail);
         if (st == kNoAccount) {
             g_entry.clear();
             return Pop::EnterNick;
         }
         return Say("THAT IS NOT AN EMAIL ADDRESS THE SERVER TAKES. CHECK IT AND TRY AGAIN.", Pop::EnterEmail);
     case Ask::Register:
+        if (st == kOk && net::OnlineFlags() & kfPasswords) {  // no FN code: the emailed code, then a password
+            g_otp.clear(), g_pw1.clear(), g_entry.clear();
+            if (!(net::OnlineFlags() & kfEmails)) return Say("WELCOME, " + g_nick + ". NOW CHOOSE A PASSWORD.", Pop::NewPw);
+            return Say("WELCOME, " + g_nick + ". A SIX-DIGIT CODE IS ON ITS WAY TO " + g_email +
+                       ". CHECK YOUR INBOX (AND THE SPAM FOLDER), THEN TYPE IT TO CHOOSE YOUR PASSWORD.", Pop::EnterOtp);
+        }
+        if (st == kRegisterClosed) return Say("THIS SERVER ISN'T TAKING NEW PLAYERS. ASK ITS OWNER FOR AN ACCOUNT.", Pop::None);
         if (st == kOk || st == kEmailTaken) {
             g_fn_note = st == kOk ? "WELCOME, " + g_nick + ". " : "";
             g_entry.clear();
@@ -987,6 +1095,36 @@ Pop Answered(const std::vector<uint8_t>& a) {
         if (st == kRegisterSoon) return Say("ONE NEW ACCOUNT PER CONNECTION EVERY 5 HOURS. TRY AGAIN IN " + Wait(wait) + ".", Pop::None);
         if (st == kBadEmail) return Say("THAT IS NOT AN EMAIL ADDRESS THE SERVER TAKES.", Pop::EnterEmail);
         return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::None);
+    case Ask::MailCode:
+        g_entry.clear();
+        if (st == kOk) return Say("A SIX-DIGIT CODE IS ON ITS WAY TO " + g_email + ". IT WORKS FOR 30 MINUTES.", Pop::EnterOtp);
+        if (st == kEmailSoon)
+            return Say("A CODE WAS SENT A MOMENT AGO. CHECK YOUR INBOX, OR TRY AGAIN IN " + std::to_string(wait) + " SECONDS.",
+                       Pop::EnterOtp);
+        return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::Servers);
+    case Ask::Guest:
+        if (st == kNickTaken) return g_entry.clear(), Say("SOMEONE ON THE SERVER IS USING " + g_nick + ". PICK ANOTHER.", Pop::EnterGuest);
+        if (st == kNickBad)
+            return g_entry.clear(), Say("THAT NICKNAME IS NOT ALLOWED. USE 3 TO 16 LETTERS, NUMBERS, SPACES, DOTS, DASHES OR UNDERSCORES.",
+                                        Pop::EnterGuest);
+        [[fallthrough]];
+    case Ask::SignInPw:
+    case Ask::SetPw:
+        if (st == kBadPassword) {
+            g_entry.clear();
+            return Say("THAT PASSWORD IS NOT RIGHT. FORGOT IT? LEAVE IT EMPTY AND PRESS OK.", Pop::EnterPw);
+        }
+        if (was == Ask::SetPw && st == kBadCode) {
+            g_entry.clear();
+            return Say(g_otp.empty() ? std::string("THE SERVER WANTS A CODE FROM YOUR EMAIL FIRST.")
+                                     : "THAT CODE IS NOT RIGHT, OR IT HAS RUN OUT. CHECK THE EMAIL, OR LEAVE IT EMPTY FOR A NEW ONE.",
+                       g_otp.empty() ? Pop::Servers : Pop::EnterOtp);
+        }
+        if (st == kPasswordWeak) return g_entry.clear(), Say("A PASSWORD HAS 8 TO 64 CHARACTERS.", Pop::NewPw);
+        [[fallthrough]];
+    case Ask::SignIn:
+    case Ask::Resume:
+        return Welcomed(a, was);
     case Ask::NewCode:
         g_entry.clear();
         if (st == kOk) return Say("A NEW FN CODE IS ON ITS WAY TO " + g_email + ". YOUR OLD ONE NO LONGER WORKS.", Pop::EnterFn);
@@ -1060,36 +1198,6 @@ Pop Answered(const std::vector<uint8_t>& a) {
         g_keep_fight = SIZE_MAX;
         return Pop::Fights;
     }
-    case Ask::SignIn:
-    case Ask::Resume:
-        if (st == kOk) {
-            if (was == Ask::SignIn && a.size() >= 17) g_pass = ToHex(a.data() + 1, 16);
-            g_role = a.size() >= 18 ? a[17] : 0;
-            g_nick = str_at(18);
-            g_welcome = a.size() > 18 ? str_at(19 + a[18]) : std::string();
-            g_server_welcome = g_welcome;
-            SaveServer();
-            Speak(((was == Ask::Resume ? "Welcome back, " : "Signed in. Welcome, ") + g_nick + ".").c_str());
-            return Pop::Online;
-        }
-        if (st == kSignInAgain || st == kNotSignedIn) {
-            g_pass.clear();
-            SaveServer();
-            g_fn_note = "THIS LOOKS LIKE A NEW DEVICE OR A NEW PLACE: SIGN IN AGAIN. ";
-            g_entry.clear();
-            return g_email.empty() ? Pop::EnterEmail : Pop::EnterFn;
-        }
-        if (st == kBadCode) {
-            g_entry.clear();
-            g_fn_note = "";
-            return Say("THAT FN CODE IS NOT RIGHT. CHECK THE EMAIL AND TRY AGAIN.", Pop::EnterFn);
-        }
-        if (st == kLocked) return Say("TOO MANY WRONG CODES: THIS ACCOUNT IS LOCKED FOR 15 MINUTES.", Pop::None);
-        if (st == kNoAccount) {
-            g_entry = g_email;
-            return Say("THE SERVER DOES NOT KNOW THAT EMAIL ANY MORE. REGISTER AGAIN.", Pop::EnterEmail);
-        }
-        return Say("THE SERVER DID NOT ACCEPT THE SIGN-IN.", Pop::None);
     default:
         return Pop::None;
     }
@@ -1109,7 +1217,7 @@ std::string Spelled(const std::string& s) {
 }
 bool IsEntry(Pop p) {
     return p == Pop::EnterAddr || p == Pop::EnterCode || p == Pop::EnterFn || p == Pop::EnterEmail || p == Pop::EnterNick ||
-           p == Pop::EnterServerName || p == Pop::EnterWelcome;
+           p == Pop::EnterServerName || p == Pop::EnterWelcome || IsPw(p) || p == Pop::EnterOtp || p == Pop::EnterGuest;
 }
 bool Entering() { return IsEntry(g_up); }
 void Typed(char c) {
@@ -1117,7 +1225,7 @@ void Typed(char c) {
     if (g_up == Pop::EnterEmail) c = char(std::tolower((unsigned char)c));
     if (!c || !std::strchr(EntrySet(), c) || g_entry.size() >= EntryMax()) return;
     g_entry += c;
-    Speak(SaidChar(c).c_str());
+    Speak(IsPw(g_up) && !g_show_pw ? "star" : SaidChar(c).c_str());
     g_dirty = true, g_typed = std::chrono::steady_clock::now();
 }
 // Ctrl+V: the clipboard's text typed in (what the box can't take left out: an FN code's dash, spaces around it)
@@ -1133,14 +1241,15 @@ void Paste() {
         Speak(text.empty() ? "Nothing to paste." : "Nothing in the clipboard fits here.");
         return;
     }
-    Speak(("Pasted. " + (g_up == Pop::EnterFn || g_up == Pop::EnterCode ? Spelled(g_entry) : g_entry)).c_str());
+    if (IsPw(g_up) && !g_show_pw) Speak(("Pasted. " + std::to_string(g_entry.size()) + " characters.").c_str());
+    else Speak(("Pasted. " + (g_up == Pop::EnterFn || g_up == Pop::EnterCode ? Spelled(g_entry) : g_entry)).c_str());
     g_dirty = true, g_typed = std::chrono::steady_clock::now();
 }
 void Erase() {
     if (g_entry.empty()) return;
     const char c = g_entry.back();
     g_entry.pop_back();
-    Speak((SaidChar(c) + " deleted").c_str());
+    Speak(((IsPw(g_up) && !g_show_pw ? std::string("star") : SaidChar(c)) + " deleted").c_str());
     g_dirty = true, g_typed = std::chrono::steady_clock::now();
 }
 // up or down: the last character changed to the next or previous one (none yet: the first one)
@@ -1153,8 +1262,15 @@ void Cycle(int dir) {
         const int i = at ? int(at - set) : 0;
         g_entry.back() = set[(i + dir + n) % n];
     }
-    Speak(SaidChar(g_entry.back()).c_str());
+    Speak(SaidChar(g_entry.back()).c_str());  // picking with the d-pad: the character is read (it has to be)
     g_dirty = true, g_typed = std::chrono::steady_clock::now();
+}
+// Ctrl+R on a password: its letters shown and read, or stars again
+void ShowPw() {
+    if (!IsPw(g_up)) return;
+    g_show_pw = !g_show_pw;
+    Speak(g_show_pw ? ("Showing the password. " + Spelled(g_entry)).c_str() : "Hiding the password.");
+    g_dirty = true, g_typed = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 }
 }  // namespace
 
@@ -1222,6 +1338,13 @@ bool OnlineTypingMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
     std::lock_guard<std::mutex> hold(g_keys_lock);
     if (g_keys.size() < 64 && wp < 0x80) g_keys.push_back(uint8_t(wp));
     return true;
+}
+
+// FN2_PAD_FILE's CHARS: (tests): typed as if on the keyboard
+void OnlineTypeTest(const std::string& text) {
+    std::lock_guard<std::mutex> hold(g_keys_lock);
+    for (char c : text)
+        if (g_keys.size() < 64) g_keys.push_back(uint8_t(c));
 }
 
 // 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up; 2: B on a
@@ -1327,6 +1450,75 @@ void LanButton(int button) {
         } else {
             g_entry = g_email;
             g_next = Pop::EnterEmail;
+        }
+        break;
+    case Pop::EnterPw:
+        if (button == 0 && !g_entry.empty()) g_next = AskSignInPw(g_entry);
+        else if (button == 0) g_next = Pop::Forgot;
+        else g_next = Pop::Servers;
+        g_entry.clear();
+        break;
+    case Pop::Forgot:
+        g_next = button == 0 && net::OnlineFlags() & kfEmails ? StartPassword() : Pop::EnterPw;
+        break;
+    case Pop::EnterOtp:
+        if (button == 0 && g_entry.size() == 6) {
+            g_otp = g_entry, g_entry.clear();
+            g_next = Pop::NewPw;
+        } else if (button == 0 && g_entry.empty()) {
+            g_next = AskMailCode();  // another code
+        } else if (button == 0) {
+            Speak("The code has six digits. Leave it empty for a new one.");
+            g_next = Pop::EnterOtp;
+        } else {
+            g_next = Pop::Servers;
+        }
+        break;
+    case Pop::NewPw:
+        if (button == 0 && g_entry.size() >= 8) {
+            g_pw1 = g_entry, g_entry.clear();
+            g_next = Pop::NewPw2;
+        } else if (button == 0) {
+            Speak("A password has at least 8 characters.");
+            g_next = Pop::NewPw;
+        } else {
+            g_pw1.clear(), g_entry.clear();
+            g_next = Pop::Servers;
+        }
+        break;
+    case Pop::NewPw2:
+        if (button == 0 && g_entry == g_pw1) {
+            g_next = AskSetPw(g_pw1);
+            g_pw1.clear();
+        } else if (button == 0) {
+            g_pw1.clear();
+            g_next = Say("THE TWO PASSWORDS DON'T MATCH. TYPE IT AGAIN.", Pop::NewPw);
+        } else {
+            g_pw1.clear();
+            g_next = Pop::Servers;
+        }
+        g_entry.clear();
+        break;
+    case Pop::MoveOver:
+    case Pop::OfferPw:
+        if (button == 0) g_next = StartPassword();
+        else if (g_up == Pop::OfferPw) g_next = Pop::Online;
+        else {
+            net::OnlineStop();
+            g_next = Pop::Servers;
+        }
+        break;
+    case Pop::EnterGuest:
+        if (button == 0 && g_entry.size() >= 3) {
+            g_nick = g_entry;
+            std::vector<uint8_t> f;
+            PutStr(f, g_nick);
+            g_next = StartAsk(Ask::Guest, 0x23, f);
+        } else if (button == 0) {
+            Speak("A nickname has 3 to 16 characters.");
+            g_next = Pop::EnterGuest;
+        } else {
+            g_next = Pop::Servers;
         }
         break;
     case Pop::EnterFn:
@@ -1550,6 +1742,57 @@ bool LanPopup() {
                "_   ITS EIGHT LETTERS AND NUMBERS ARE IN THE EMAIL FROM THE SERVER (CONTROL V PASTES). LOST IT? LEAVE IT EMPTY AND PRESS OK.";
         b0 = "OK", b1 = "CANCEL";
         break;
+    case Pop::EnterPw: {
+        title = "PASSWORD";
+        text = g_fn_note + "YOUR PASSWORD: " + (g_show_pw ? g_entry : std::string(g_entry.size(), '*')) +
+               "_   CONTROL R SHOWS OR HIDES IT. FORGOT IT? LEAVE IT EMPTY AND PRESS OK.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    }
+    case Pop::NewPw:
+    case Pop::NewPw2:
+        title = "CHOOSE A PASSWORD";
+        text = std::string(what == Pop::NewPw ? "CHOOSE A PASSWORD, 8 TO 64 CHARACTERS: " : "TYPE THE SAME PASSWORD AGAIN: ") +
+               (g_show_pw ? g_entry : std::string(g_entry.size(), '*')) + "_   CONTROL R SHOWS OR HIDES IT.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    case Pop::EnterOtp:
+        title = "EMAIL CODE";
+        text = "TYPE THE SIX-DIGIT CODE FROM THE EMAIL SENT TO " + g_email + ": " + g_entry +
+               "_   CONTROL V PASTES. NO EMAIL? LEAVE IT EMPTY AND PRESS OK FOR A NEW ONE.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
+    case Pop::Forgot:
+        title = "PASSWORD";
+        if (net::OnlineFlags() & kfEmails) {
+            text = "FORGOT YOUR PASSWORD? THE SERVER WILL EMAIL A CODE TO " + g_email + " SO YOU CAN CHOOSE A NEW ONE.";
+            b0 = "SEND CODE", b1 = "BACK";
+        } else {
+            text = "THIS SERVER DOESN'T SEND EMAIL. ASK ITS OWNER TO RESET YOUR ACCOUNT.";
+            b0 = "BACK", b1 = "BACK";
+        }
+        break;
+    case Pop::MoveOver:
+        title = "EMAIL SIGN-IN";
+        text = net::OnlineFlags() & kfEmails
+                   ? "THIS SERVER IS MOVING TO EMAIL AND PASSWORD SIGN-IN. TO MOVE YOUR ACCOUNT OVER, THE SERVER WILL EMAIL A CODE TO " +
+                         g_email + ". TYPE IT, THEN CHOOSE A PASSWORD. YOU ONLY DO THIS ONCE."
+                   : std::string("THIS SERVER IS MOVING TO EMAIL AND PASSWORD SIGN-IN. CHOOSE A PASSWORD FOR YOUR ACCOUNT. "
+                                 "YOU'LL SIGN IN WITH YOUR EMAIL AND IT FROM NOW ON.");
+        b0 = net::OnlineFlags() & kfEmails ? "SEND CODE" : "CHOOSE ONE", b1 = "LEAVE";
+        break;
+    case Pop::OfferPw:
+        title = "EMAIL SIGN-IN";
+        text = "THIS SERVER NOW OFFERS PASSWORDS. SET ONE FOR YOUR ACCOUNT, SO YOU SIGN IN WITH YOUR EMAIL AND PASSWORD "
+               "INSTEAD OF AN FN CODE?";
+        b0 = "SET ONE", b1 = "LATER";
+        break;
+    case Pop::EnterGuest:
+        title = "NICKNAME";
+        text = "THIS SERVER NEEDS NO ACCOUNT. PICK A NICKNAME, WHAT OTHERS SEE YOU AS: " + g_entry +
+               "_   3 TO 16 LETTERS, NUMBERS, SPACES, DOTS, DASHES OR UNDERSCORES.";
+        b0 = "OK", b1 = "CANCEL";
+        break;
     case Pop::LostCode:
         title = "FN CODE";
         if (net::OnlineFlags() & 2) {
@@ -1625,6 +1868,8 @@ bool LanPopup() {
                : g_ask == Ask::Register ? "REGISTERING " + g_nick + "..."
                : g_ask == Ask::NewCode  ? "ASKING FOR A NEW FN CODE..."
                : g_ask == Ask::Check    ? "CHECKING " + g_email + "..."
+               : g_ask == Ask::MailCode ? "ASKING THE SERVER TO EMAIL A CODE..."
+               : g_ask == Ask::SetPw    ? std::string("SAVING YOUR PASSWORD...")
                                         : std::string("SIGNING IN...");
         b0 = "CANCEL", b1 = "KEEP WAITING";
         break;
@@ -1761,6 +2006,7 @@ void LanPopupTick(X86Context& ctx) {
         else if (k == 0x82) {
             Typed(EntrySet()[0]);
         } else if (k == 0x16) Paste();  // Ctrl+V
+        else if (k == 0x12) ShowPw();  // Ctrl+R
         else Typed(char(k));
         if (press >= 0) break;
     }
@@ -1801,7 +2047,9 @@ void LanPopupTick(X86Context& ctx) {
             Speak(("Connected to " + name + ".").c_str());
             g_entry = g_email;
             g_fn_note.clear();
-            show = !g_pass.empty() ? AskResume() : Pop::EnterEmail;  // a saved login pass: signed in at once
+            g_show_pw = false;
+            if (net::OnlineFlags() & kfGuests) g_entry = g_nick, show = Pop::EnterGuest;  // no accounts: a nickname
+            else show = !g_pass.empty() ? AskResume() : Pop::EnterEmail;  // a saved login pass: signed in at once
         } else if (g_up == Pop::WaitHost && g_online && code != g_code) {
             g_code = code;
             show = Pop::WaitHost;
