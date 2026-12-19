@@ -41,7 +41,12 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 - Evidence: one copy against a local server: update offer at sign-in, LATER, MORE, NEWS, back, a typed line answered,
   ONLINE NOW, UPDATE with no launcher said so. save_folder.txt: an empty folder got 13 files copied, in-use.txt
   written; Q:\nope asked and fell back.
-- Next: package + launcher for friends, first signed update on the live server, an update tested end to end.
+- Live: server updated (pages, files on TCP 41960, ufw opened); feed 2026.12.19b published (package f89861c2,
+  launcher 64e76c39). End to end, a fresh folder with only the launcher and FightNight2-updates.txt: the launcher
+  replaced itself from the feed (--update-launcher), installed the game from the feed in 72 s (download 3 s, code
+  build 65 s), took the next feed version and rebuilt (69 s), then said up to date; the built game ran.
+- Launcher --headless [--game PATH] [--update-launcher] (sdk) for these tests.
+- Friends folder: E:\recompile\fn2-friends-2026-12-19 (launcher, FightNight2-updates.txt, README.txt).
 
 ### 2026-12-19 - Smooth motion in the menus: a setting to try (smooth_menus, off)
 - The in-between frames (sdk gpu/interp.cpp) already blend at any point between steps, by the time since the step was
