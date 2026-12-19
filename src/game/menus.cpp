@@ -419,6 +419,7 @@ namespace net {
 bool OnlineInfo(const std::string& server, const std::string& key);
 std::string OnlineServerKey();
 int OnlineFlags();
+int OnlineClassic();  // INFO3_R's classic loading seconds
 bool CopyText(const std::string& text);
 std::string PasteText();
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
@@ -493,6 +494,8 @@ int g_players_total = 0, g_players_first = 0;
 int g_act = 0;                   // the action shown (PlayerActions)
 std::string g_new_name, g_new_welcome;  // what the owner sent (SET_SERVER; empty: unchanged)
 uint8_t g_new_rollback = 0;              // and rollback: 0 unchanged, 1 off, 2 on
+uint8_t g_new_classic = 0;               // and classic loading: 0 unchanged, 1 off, 2/3/4 10/20/30 s
+int g_server_classic = 0;                // the server's classic loading seconds (INFO3_R), 0 the players' own
 std::string g_server_welcome;   // the server's welcome message, as it was at sign-in or last set
 // the online menus' back stack: the menu screens shown on the way here (B and BACK go to the one before)
 std::vector<Pop> g_trail;
@@ -501,7 +504,7 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
     UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode,
-    More, PageRow, Rollback
+    More, PageRow, Rollback, Classic
 };
 struct Row {
     std::string text;  // drawn (a tape holds about 20 letters)
@@ -944,7 +947,13 @@ std::string MenuRows(Pop p) {
                        {"WELCOME MESSAGE", Act::EditWelcome, 0,
                         "WELCOME MESSAGE: " + (g_server_welcome.empty() ? std::string("NONE") : g_server_welcome)},
                        {g_server_flags & kfRollback ? "ROLLBACK: ON" : "ROLLBACK: OFF", Act::Rollback, 0,
-                        g_server_flags & kfRollback ? "ROLLBACK NETCODE: ON. A TURNS IT OFF." : "ROLLBACK NETCODE: OFF. A TURNS IT ON."}};
+                        g_server_flags & kfRollback ? "ROLLBACK NETCODE: ON. A TURNS IT OFF." : "ROLLBACK NETCODE: OFF. A TURNS IT ON."},
+                       {g_server_classic ? "CLASSIC LOADING: " + std::to_string(g_server_classic) + " SECONDS"
+                                         : std::string("CLASSIC LOADING: PLAYERS' OWN"), Act::Classic, 0,
+                        (g_server_classic ? "CLASSIC LOADING SCREENS: " + std::to_string(g_server_classic) +
+                                                " SECONDS FOR EVERY FIGHT ON THIS SERVER."
+                                          : std::string("CLASSIC LOADING SCREENS: EACH PLAYER'S OWN SETTING.")) +
+                            " A CHANGES IT."}};
     } else if (p == Pop::Page) {
         g_menu_title = Upper(g_page_title.empty() ? std::string("MORE") : g_page_title);
         for (size_t i = 0; i < g_page_rows.size() && i < kMenuMax; i++)
@@ -987,11 +996,23 @@ Pop MenuPick(int row) {
     case Act::EditWelcome: g_entry = g_server_welcome; return Pop::EnterWelcome;
     case Act::Rollback: {  // the owner's switch: fights paired from now on use rollback netcode, or not
         g_new_name.clear(), g_new_welcome.clear();
+        g_new_classic = 0;
         g_new_rollback = g_server_flags & kfRollback ? 1 : 2;
         std::vector<uint8_t> f;
         PutStr(f, "");
         PutStr(f, "");
         f.push_back(g_new_rollback);
+        return StartAsk(Ask::SetServer, 0x1D, f);
+    }
+    case Act::Classic: {  // the owner's hold of the loading screen before fights: players' own, 10, 20, 30 s, round
+        g_new_name.clear(), g_new_welcome.clear();
+        g_new_rollback = 0;
+        g_new_classic = g_server_classic >= 30 ? 1 : g_server_classic >= 20 ? 4 : g_server_classic >= 10 ? 3 : 2;
+        std::vector<uint8_t> f;
+        PutStr(f, "");
+        PutStr(f, "");
+        f.push_back(0);  // rollback unchanged
+        f.push_back(g_new_classic);
         return StartAsk(Ask::SetServer, 0x1D, f);
     }
     case Act::UseServer: {
@@ -1339,6 +1360,14 @@ Pop Answered(const std::vector<uint8_t>& a) {
             g_server_flags = on ? g_server_flags | kfRollback : g_server_flags & ~kfRollback;
             return Say(on ? "SAVED. FIGHTS ON THIS SERVER USE ROLLBACK NETCODE FROM NOW ON."
                           : "SAVED. FIGHTS ON THIS SERVER USE THE CLASSIC NETCODE FROM NOW ON.", Pop::ServerSet);
+        }
+        if (g_new_classic) {
+            g_server_classic = g_new_classic == 1 ? 0 : (g_new_classic - 1) * 10;
+            g_new_classic = 0;
+            return Say(g_server_classic ? "SAVED. LOADING SCREENS ON THIS SERVER STAY UP " +
+                                              std::to_string(g_server_classic) + " SECONDS FROM NOW ON."
+                                        : std::string("SAVED. EACH PLAYER'S OWN CLASSIC LOADING SETTING IS USED FROM NOW ON."),
+                       Pop::ServerSet);
         }
         if (!g_new_name.empty()) g_server_name = g_new_name, SaveServer();
         if (!g_new_welcome.empty()) g_server_welcome = g_new_welcome == "-" ? std::string() : g_new_welcome;
@@ -1825,6 +1854,7 @@ void LanButton(int button) {
             g_new_name = g_up == Pop::EnterServerName ? g_entry : std::string();
             g_new_welcome = g_up == Pop::EnterWelcome ? (g_entry.empty() ? std::string("-") : g_entry) : std::string();
             g_new_rollback = 0;
+            g_new_classic = 0;
             std::vector<uint8_t> f;
             PutStr(f, g_new_name);
             PutStr(f, g_new_welcome);
@@ -2449,6 +2479,7 @@ void LanPopupTick(X86Context& ctx) {
             g_server_name = name, g_server_players = players;
             g_key = net::OnlineServerKey();
             g_server_flags = net::OnlineFlags();
+            g_server_classic = net::OnlineClassic();
             SaveServer();
             Speak(("Connected to " + name + ".").c_str());
             g_entry = g_email;

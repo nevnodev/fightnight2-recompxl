@@ -46,6 +46,7 @@ class Game:
         nonce, proto, players, lobbies, flags = struct.unpack_from("<IHHHB", d, 5)
         spub = d[16:48]
         name = d[49:49 + d[48]].decode()
+        self.classic = d[49 + d[48]] if len(d) > 49 + d[48] else None  # the classic loading seconds after the name
         shared = self.key.exchange(X25519PublicKey.from_public_bytes(spub))
         self.aead = ChaCha20Poly1305(hashlib.blake2b(b"FN2S key" + self.pub + spub, key=shared, digest_size=32).digest())
         return proto, flags, name
@@ -307,7 +308,7 @@ def main():
         st = g.ask(0x18, struct.pack("<IB", 2, 0), 0x19)  # (not your own)
         assert st[6] == 0, st
         st = g3.ask(5, struct.pack("<I4s4sH", 2, lobby, bytes([192, 168, 1, 6]), 3658), 6)
-        assert st[22] == 5 and st[23:28] == b"NevEd" and st[28] == 0, st  # then flags: no rollback
+        assert st[22] == 5 and st[23:28] == b"NevEd" and st[28] == 0 and st[29] == 0, st  # flags: no rollback; no hold
         st = g.recv(6)
         assert st[23:26] == b"Sam" and st[26] == 0, st
         # server pages: the MORE menu (who is online), the start page (nothing), an unknown page
@@ -390,6 +391,24 @@ def main():
         assert st[5] == acc.NOT_ALLOWED and Game().info()[1] & 128, st
         st = g5.ask(0x1D, s8("") + s8("") + bytes([1]), 0x13)
         assert st[5] == acc.OK and not Game().info()[1] & 128 and Game().info()[2] == "Nev's Ring", st
+        # a fight now: classic loading (the owner's hold of the loading screen, told to both in PEER after the flags)
+        g7 = Game()
+        g7.info()
+        assert g7.classic == 0, g7.classic
+        st = g4.ask(0x1D, s8("") + s8("") + bytes([0, 3]), 0x13)  # a player cannot
+        assert st[5] == acc.NOT_ALLOWED, st
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 3]), 0x13)  # 20 s, rollback unchanged
+        assert st[5] == acc.OK and not Game().info()[1] & 128, st
+        g7.info()
+        assert g7.classic == 20, g7.classic
+        st = g5.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 11]), 3658) + s8("CL"), 4)
+        st = g4.ask(5, struct.pack("<I4s4sH", 2, st[5:9], bytes([192, 168, 1, 12]), 3658), 6)
+        assert st[23 + st[22]] == 0 and st[24 + st[22]] == 20, st  # no rollback, 20 s
+        st = g5.recv(6)
+        assert st[23 + st[22]] == 0 and st[24 + st[22]] == 20, st
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 1]), 0x13)  # off again
+        g7.info()
+        assert st[5] == acc.OK and g7.classic == 0, (st, g7.classic)
         g6 = Game()
         g6.device = g4.device
         g6.info()

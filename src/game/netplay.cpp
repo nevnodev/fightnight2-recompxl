@@ -103,6 +103,7 @@ void LanRulesIn(const int8_t* in);
 void LanRulesApply(X86Context& ctx);
 void LanRulesTick(X86Context& ctx);
 void LanRulesStart(X86Context& ctx);
+void ClassicLoadingOverride(int seconds);  // classic_loading.cpp: a server's hold, -1 the player's own
 }
 extern void Speak(const char* utf8);  // access.cpp
 
@@ -713,6 +714,7 @@ bool LanSilent() {
     if (!g.lan || std::chrono::steady_clock::now() - g.heard < std::chrono::seconds(10)) return false;
     LOGR("net: LAN: nothing from the other copy for 10 s at epoch %u frame %u, the session ends", g.epoch, g.frame);
     g.on = g.lan = g.lan_enter = g.lan_hold = false;
+    fn2::ClassicLoadingOverride(-1);
     if (g.sock != INVALID_SOCKET) closesocket(g.sock);
     g.sock = INVALID_SOCKET;
     ::Speak("The other player left. The LAN session has ended.");
@@ -1189,6 +1191,7 @@ struct Online {
     std::string peer_nick;     // protocol 3: the other player's nickname
     std::string rules;         // protocol 3: the host's rules, for the server's join list
     bool priv = false;         // a private fight: left out of the join list, joined by its code
+    int classic = 0;           // INFO3_R's classic loading seconds (after the name)
     int flags = 0;             // INFO3_R's flags (1: accounts, 2: the server emails FN codes)
     uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
     std::vector<uint8_t> ask_fields, answer;
@@ -1335,6 +1338,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         }
         const int len = std::min<int>(p[43], n - 44);
         online.name.assign((const char*)p + 44, len);
+        online.classic = n > 44 + len ? p[44 + len] : 0;  // the owner's classic loading seconds (older servers: none)
         std::memcpy(sealing.server_pub, p + 11, 32);
         sealing.server = online.server;
         sealing.ready = crypto::SharedKey(sealing.key, sealing.secret, sealing.pub, sealing.server_pub);
@@ -1377,6 +1381,10 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
             rb = Rollback{};
             g_rb_session = rollback;
         }
+        // then the server's classic loading hold (seconds, 0 none: the player's own setting; older servers send none)
+        const int classic = p == opened + 5 && n > flags_at + 1 ? p[flags_at + 1] : 0;
+        fn2::ClassicLoadingOverride(classic ? classic : -1);
+        if (classic) LOGR("net: online: the server holds loading screens %d s (classic loading)", classic);
         LOGR("net: online: this session uses %s netcode", RbOn() ? "rollback" : "lockstep");
         online.stage = Online::kPunch;
         online.punch_began = std::chrono::steady_clock::now();
@@ -1508,6 +1516,10 @@ bool OnlineInfo(const std::string& server, const std::string& key) {
 int OnlineFlags() {
     std::lock_guard<std::mutex> hold(online_lock);
     return online.flags;
+}
+int OnlineClassic() {
+    std::lock_guard<std::mutex> hold(online_lock);
+    return online.classic;
 }
 // text onto the clipboard (an FN code an admin passes on); false where there is no clipboard to use
 bool CopyText(const std::string& text) {
@@ -1641,6 +1653,7 @@ bool OnlineRelayed() { return online.relayed; }
 
 bool LanHost(std::string& address) {
     g_rb_session = false;  // a LAN session has no server to set rollback: FN2_NET_ROLLBACK only
+    fn2::ClassicLoadingOverride(-1);  // nor a classic loading hold: the player's own
     Init();
     if (g.on) return false;
     if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
@@ -1679,6 +1692,7 @@ bool LanHost(std::string& address) {
 
 bool LanJoin() {
     g_rb_session = false;  // a LAN session has no server to set rollback: FN2_NET_ROLLBACK only
+    fn2::ClassicLoadingOverride(-1);  // nor a classic loading hold: the player's own
     Init();
     if (g.on) return false;
     if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
@@ -1732,6 +1746,7 @@ void ScreenChanged() {
     if (g.lan && Screen() == "MAINMENU") {
         LOGR("net: LAN: back on the title menu at epoch %u frame %u, the session ends", g.epoch, g.frame);
         g.on = g.lan = g.lan_enter = g.lan_hold = false;
+        fn2::ClassicLoadingOverride(-1);
         if (g.sock != INVALID_SOCKET) closesocket(g.sock);
         g.sock = INVALID_SOCKET;
         ::Speak("LAN session ended.");

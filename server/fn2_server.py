@@ -33,7 +33,8 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x1C ADMIN_ACT    account u32, action u8 (1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player;
                     4 and 5 the owner's only, 6 a new FN code shown to the admin), reason -> 0x13 RESULT (+ the code, for 6)
   0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged), then an optional rollback byte (0 or none
-                    unchanged, 1 off, 2 on)                     -> 0x13 RESULT
+                    unchanged, 1 off, 2 on), then an optional classic loading byte (0 or none unchanged, 1 off, 2 10 s,
+                    3 20 s, 4 30 s)                             -> 0x13 RESULT
   0x1E SIGN_IN_PW   email, password, device (16)  -> 0x16 WELCOME
   0x1F MAIL_CODE    email                         -> 0x13 RESULT   (a six-digit one-time code by email, to set a password)
   0x22 SET_PASSWORD email, one-time code, password, device (16) -> 0x16 WELCOME (signs in; the code may be empty on a
@@ -51,7 +52,10 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
                                                                            -> 0x25 PAGE_R status, a server page (fn2_pages.py)
   INFO3_R flag 64: the server has pages (the game adds MORE to its menu and asks "@start" after signing in).
   INFO3_R flag 128: fights on this server use rollback netcode (the owner's setting; the sealed PEER then ends with a
-  flags byte after the nickname, 1 rollback, fixed for the session when it pairs, so both sides agree).
+  flags byte after the nickname, 1 rollback, fixed for the session when it pairs, so both sides agree), then a byte:
+  the seconds both games hold the loading screen before a fight (the owner's classic loading setting, 0 none; the
+  game's own setting is used when there is none, older games stop reading at the flags byte).
+  INFO3_R ends, after the server's name, with that classic loading byte too (seconds), for the owner's settings row.
   5    JOIN         build u32, code (4), local ip (4), local port u16, then an optional flags byte (2 the game can
                     rewind: a session uses rollback only when the server's setting is on and both games can)
                                                                            -> 6 PEER    session u32, side u8, public ip,
@@ -229,8 +233,9 @@ class Lobby:
 
 class Session:
     def __init__(self, sid, host, joiner, host_local, joiner_local, host_nonce, join_nonce, gkeys=(None, None),
-                 rollback=False):
+                 rollback=False, classic=0):
         self.rollback = rollback  # the server's setting when the two paired: both sides told the same
+        self.classic = classic    # the loading screen's hold, seconds (the owner's classic loading setting)
         self.sid = sid
         self.gkeys = gkeys
         self.addrs = (host, joiner)
@@ -249,7 +254,7 @@ class Session:
         gk = self.gkeys[side]
         if gk:
             other_nick = self.gkeys[other].nick if self.gkeys[other] else ""
-            return gk.seal(bytes([PEER]) + fields + put_str(other_nick, 40) + bytes([1 if self.rollback else 0]))
+            return gk.seal(bytes([PEER]) + fields + put_str(other_nick, 40) + bytes([1 if self.rollback else 0, self.classic]))
         return MAGIC + bytes([PEER]) + fields
 
 
@@ -266,6 +271,7 @@ class Server(asyncio.DatagramProtocol):
         self.worker = concurrent.futures.ThreadPoolExecutor(max_workers=1)  # the accounts file, mail
         self.welcome = ""             # said after signing in (the owner sets it in the game)
         self.rollback = False         # fights use rollback netcode (the owner sets it in the game)
+        self.classic = 0              # seconds the loading screen holds before a fight, 0 the players' own (the owner's)
         self.auth = auth              # how players sign in (--auth)
         self.closed = closed          # no new accounts from the game (--register closed)
         self.guests = 0               # nickname-only players so far (--auth none): their made-up account numbers
@@ -275,6 +281,8 @@ class Server(asyncio.DatagramProtocol):
                 self.name = stored.encode("utf-8")[:60]
             self.welcome = accounts.meta("welcome")
             self.rollback = accounts.meta("rollback") == "1"
+            stored_classic = accounts.meta("classic_loading")
+            self.classic = int(stored_classic) if stored_classic in ("10", "20", "30") else 0
         self.bad = {}        # ip -> [count of wrong invites, banned until]
         self.lobbies = {}    # code -> Lobby
         self.by_host = {}    # host address -> Lobby
@@ -410,7 +418,7 @@ class Server(asyncio.DatagramProtocol):
         sid = secrets.randbits(32) | 1
         join_can = len(body) > 18 and bool(body[18] & 2)  # JOIN's flags byte (older games send none)
         s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce, (lobby.gkey, gkey),
-                    self.rollback and lobby.can_rollback and join_can)
+                    self.rollback and lobby.can_rollback and join_can, self.classic)
         self.sessions[sid] = s
         self.by_addr[lobby.addr] = (s, 0)
         self.by_addr[addr] = (s, 1)
@@ -435,7 +443,7 @@ class Server(asyncio.DatagramProtocol):
         (nonce,) = struct.unpack_from("<I", data, 5)
         players = len(self.by_host) + 2 * len(self.sessions)
         self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies), self.flags()) + self.pub
-                  + bytes([len(self.name)]) + self.name, addr)
+                  + bytes([len(self.name)]) + self.name + bytes([self.classic]), addr)
 
     def flags(self):
         if self.auth == acc.AUTH_NONE:
@@ -649,6 +657,7 @@ class Server(asyncio.DatagramProtocol):
                 name, at = get_str(body, 0)
                 welcome, at = get_str(body, at)
                 rollback = body[at] if len(body) > at else 0
+                classic = body[at + 1] if len(body) > at + 1 else 0
                 if gkey.role != acc.OWNER:
                     status = acc.NOT_ALLOWED
                 else:
@@ -663,6 +672,10 @@ class Server(asyncio.DatagramProtocol):
                         self.rollback = rollback == 2
                         await run(a.set_meta, "rollback", "1" if self.rollback else "0")
                         logging.info("the owner turned rollback %s", "on" if self.rollback else "off")
+                    if classic in (1, 2, 3, 4):
+                        self.classic = (0, 10, 20, 30)[classic - 1]
+                        await run(a.set_meta, "classic_loading", str(self.classic))
+                        logging.info("the owner set classic loading to %d s", self.classic)
                     logging.info("the owner set the server's name %r and welcome %r", self.name.decode("utf-8"), self.welcome)
                 answer = struct.pack("<BIBI", RESULT, rid, status, 0)
         except (struct.error, IndexError):

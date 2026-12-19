@@ -29,6 +29,10 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   to the online menus yet); FN2_CLASSIC_LOADING=<s> for tests.
 - Checked: FN2_CLASSIC_LOADING=15, Play Now: the HOPKINS VS WRIGHT loading screen stayed up, the recorded mix matches
   the custom still tippin.load1 loop (0.98-1.00) through the hold, then the fight loaded and played.
+- The server's switch (as rollback's): SERVER SETTINGS has CLASSIC LOADING (players' own, 10, 20, 30 s), SET_SERVER's
+  byte after rollback's; the server keeps it (meta classic_loading), sends it at the end of INFO3_R and in PEER after
+  the flags byte, and both games hold that long (ClassicLoadingOverride), the player's own setting otherwise; reset
+  for LAN and when a session ends. server/test_server.py covers it (ALL OK); not yet tried between two games.
 - Custom tracks now decode with dr_mp3/dr_flac/dr_wav (src/third_party) on every platform, and the work sits on
   online-menus (branch custom-tracks-online).
 
