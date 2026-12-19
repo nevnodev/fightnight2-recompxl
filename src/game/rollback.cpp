@@ -28,6 +28,10 @@ namespace fn2::rb {
 void WhoFrame(uint32_t frame);  // rbwho.cpp
 bool WhoActive();
 void WhoBegin();
+void RingStart(size_t frames);  // rbring.cpp
+void RingStop();
+size_t RingBoundary();
+size_t RingRewind(size_t n);
 void WhoEnd(std::vector<uint32_t>& keep, uint32_t lo, uint32_t hi, std::vector<uint32_t>* host_pages = nullptr);
 namespace {
 
@@ -258,6 +262,11 @@ bool Kept(uint32_t va) { return std::binary_search(t2.keep.begin(), t2.keep.end(
 bool HostPage(uint32_t va) { return std::binary_search(t2.host.begin(), t2.host.end(), va); }
 // FN2_RB_HOLD=1: every other guest thread held at a kernel wait both when the state is saved and when it is put back,
 // at the same waits, so all the guest's memory (theirs too) goes back together; only the host threads' pages stay
+// FN2_RB_RING=1 (with FN2_RB_HOLD): the rewind from rbring.cpp's undo logs, checked against the full copy
+bool Ring() {
+    static const bool on = std::getenv("FN2_RB_RING") != nullptr;
+    return on;
+}
 bool Hold() {
     static const bool on = std::getenv("FN2_RB_HOLD") != nullptr;
     return on;
@@ -300,6 +309,7 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
             return;
         }
         t2.saved.Take();
+        if (Ring()) RingStart(16);
         if (Hold()) {
             kernel::ReleaseOthers();
             LOGR("rb2: saved at frame %u with %zu threads held (hold, copy, let go: %.2f ms):%s", frame, t2.held.size(),
@@ -313,6 +323,16 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
         t2.first_regs[0] = Regs(ctx);
     } else if (t2.base && frame > t2.base && frame <= t2.base + kSpan) {
         const uint32_t j = frame - t2.base;
+        if (Ring() && !t2.replay && j < kSpan) {  // a frame's start: its log closed, the others held meanwhile
+            const auto b0 = std::chrono::steady_clock::now();
+            std::vector<kernel::Held> held;
+            const bool ok = kernel::HoldOthers(300, held);
+            const size_t pages = RingBoundary();
+            if (ok) kernel::ReleaseOthers();
+            LOGR("rb2: ring: frame F+%u: %zu pages logged over the last frame; hold and close %.2f ms%s", j, pages,
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - b0).count(),
+                 ok ? "" : " (NOT HELD)");
+        }
         std::vector<uint64_t> h = HashOwn();
         if (!t2.replay) {
             if (j == 1) {
@@ -353,7 +373,28 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
                     }
                 }
                 int copied = 0, locks = 0;
-                for (size_t i = 0; i < t2.saved.va.size(); i++) {
+                if (Ring()) {
+                    const size_t put = RingRewind(kSpan - 1);
+                    RingStop();
+                    int apart = 0, apart_words = 0;
+                    std::string where;
+                    for (size_t i = 0; i < t2.saved.va.size(); i++) {
+                        const uint32_t* now = static_cast<const uint32_t*>(kernel::HostPtr(t2.saved.va[i]));
+                        const uint32_t* was = reinterpret_cast<const uint32_t*>(&t2.saved.bytes[i * mem::kPage]);
+                        if (!std::memcmp(now, was, mem::kPage)) continue;
+                        int words = 0;
+                        for (int w = 0; w < 1024; w++) words += now[w] != was[w];
+                        apart++, apart_words += words;
+                        if (apart <= 12) {
+                            char b[40];
+                            std::snprintf(b, sizeof b, " %08X(%d)", t2.saved.va[i], words);
+                            where += b;
+                        }
+                    }
+                    LOGR("rb2: ring: %zu pages put back from the logs; against the copy at F, %d pages (%d words) differ:%s",
+                         put, apart, apart_words, where.c_str());
+                }
+                for (size_t i = 0; i < t2.saved.va.size() && !Ring(); i++) {
                     const uint32_t va = t2.saved.va[i];
                     if (Hold() ? HostPage(va) : Kept(va)) continue;
                     uint8_t* now = static_cast<uint8_t*>(kernel::HostPtr(va));

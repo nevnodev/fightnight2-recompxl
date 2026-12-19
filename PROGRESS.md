@@ -22,6 +22,34 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Rollback netcode: a rewind that works (worker threads held at their waits, undo logs every frame)
+- NevEd: keep going on rollback. New approach, after the three failed ones below.
+- Who writes what (src/game/rbwho.cpp, FN2_RB_WHO=1): every guest page made read-only for 2 fight frames; each write
+  faults once and is put down to its thread and the guest function (the nearest X86FuncMappings entry of the faulting
+  host address), then the page opens for one instruction (trap flag) and closes again. Found: the sound engine
+  (code 0x22D000-0x245000) runs on its own thread and from the game thread; only 9 pages are written by both the game
+  thread and another thread in a frame; worker threads (guest 14, 2C, 30) run game code on the game's heap.
+  The host now tells such a tool before it reads a file into guest memory (sdk: mem::g_host_writes), as a read into a
+  protected page fails (host error 998) instead of faulting: that crashed the streaming thread at first.
+- Attempt 4, rewind only what the game thread writes outside the sound engine (FN2_RB_TEST2): the worker threads crash
+  at once (they read game data that was put back under them; pointers into a heap whose other half moved on).
+- Attempt 5, hold everything (sdk: kernel::HoldOthers/ReleaseOthers; each guest thread marks when it is inside a
+  kernel wait, delay or yield, with its esp and return address; held threads stop at the SuspendPoint before they
+  leave it): at the save and again at the rewind, every other guest thread is held at a wait; in every cycle they were
+  at the same 5 waits both times (18, 24 at 0x24A640; 2C, 30 at 0x24A692; 1C at 0x24AA73), so all of the guest's
+  memory goes back together, theirs too; only pages host threads write (GPU, audio mixer) stay. FN2_RB_HOLD=1.
+  Result: 10 of 10 rewinds replayed 8 frames with no crash or hang. After the replay 3-6 small spots differ and do not
+  grow: 0x39A060.. (frame timing from the clock counter, profiling floats), 0x368B0C (a timer), 0x3C2BB0.. and
+  0x83C93D84 (the renderer's double/triple buffer rotation, the GPU is not rewound), sometimes sound mixing values.
+  The fight's own pages match.
+- Saving every frame (src/game/rbring.cpp, FN2_RB_RING=1): pages kept read-only; the first write in a frame logs the
+  page's old contents, then opens it; at each frame start (others held) the frame's log closes and its pages close
+  again. A rewind applies the logs newest first. Cost: about 570 pages a frame, hold and close 0.7-1.6 ms a frame.
+  Checked against a full copy: after undoing 8 frames the memory equals the copy at F but 1-2 words in 0x2C0000,
+  a page a host thread writes (left alone by design).
+- Next: replay several frames inside one displayed frame (draw and the frame wait skipped), then inputs from the net
+  game: predict the other player's pad, rewind and replay when the real one differs.
+
 ### 2026-12-19 - Backups: the launcher's backups folder, server backups; updates optional
 - NevEd: updates optional, a backups folder that holds them all (deletable whole), server backups; GitHub later.
 - Launcher (sdk): before an update replaces the game, play\hdd*, root .toml files, servers.txt, save_folder.txt,
