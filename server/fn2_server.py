@@ -32,7 +32,8 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
                                                      account u32, role u8, flags u8 (1 banned, 2 online), nickname
   0x1C ADMIN_ACT    account u32, action u8 (1 ban, 2 unban, 3 email a new FN code, 4 make admin, 5 make player;
                     4 and 5 the owner's only, 6 a new FN code shown to the admin), reason -> 0x13 RESULT (+ the code, for 6)
-  0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged) -> 0x13 RESULT
+  0x1D SET_SERVER   name, welcome message (the owner's; empty: unchanged), then an optional rollback byte (0 or none
+                    unchanged, 1 off, 2 on)                     -> 0x13 RESULT
   0x1E SIGN_IN_PW   email, password, device (16)  -> 0x16 WELCOME
   0x1F MAIL_CODE    email                         -> 0x13 RESULT   (a six-digit one-time code by email, to set a password)
   0x22 SET_PASSWORD email, one-time code, password, device (16) -> 0x16 WELCOME (signs in; the code may be empty on a
@@ -49,6 +50,8 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x24 PAGE        page id, input, build u32, package (the launcher's SHA-256, or empty), row kinds known u32
                                                                            -> 0x25 PAGE_R status, a server page (fn2_pages.py)
   INFO3_R flag 64: the server has pages (the game adds MORE to its menu and asks "@start" after signing in).
+  INFO3_R flag 128: fights on this server use rollback netcode (the owner's setting; the sealed PEER then ends with a
+  flags byte after the nickname, 1 rollback, fixed for the session when it pairs, so both sides agree).
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
   8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
@@ -117,6 +120,7 @@ CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST
 SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST = 0x1E, 0x1F, 0x22, 0x23
 PAGE, PAGE_R = 0x24, 0x25  # server pages (fn2_pages.py)
 F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED, F_PAGES = 1, 2, 4, 8, 16, 32, 64  # INFO3_R flags
+F_ROLLBACK = 128
 C_PASSWORDS = 1           # the game's features byte (after SIGN_IN's and RESUME's device): it knows passwords
 W_MUST_SET, W_MAY_SET = 1, 2  # WELCOME's last byte: set a password now (password mode) / one may be set (offer)
 PLAYERS_PAGE = 8
@@ -221,7 +225,9 @@ class Lobby:
 
 
 class Session:
-    def __init__(self, sid, host, joiner, host_local, joiner_local, host_nonce, join_nonce, gkeys=(None, None)):
+    def __init__(self, sid, host, joiner, host_local, joiner_local, host_nonce, join_nonce, gkeys=(None, None),
+                 rollback=False):
+        self.rollback = rollback  # the server's setting when the two paired: both sides told the same
         self.sid = sid
         self.gkeys = gkeys
         self.addrs = (host, joiner)
@@ -240,7 +246,7 @@ class Session:
         gk = self.gkeys[side]
         if gk:
             other_nick = self.gkeys[other].nick if self.gkeys[other] else ""
-            return gk.seal(bytes([PEER]) + fields + put_str(other_nick, 40))
+            return gk.seal(bytes([PEER]) + fields + put_str(other_nick, 40) + bytes([1 if self.rollback else 0]))
         return MAGIC + bytes([PEER]) + fields
 
 
@@ -256,6 +262,7 @@ class Server(asyncio.DatagramProtocol):
         self.answers = {}             # (client public, request id) -> [sealed answer or None while working, time]
         self.worker = concurrent.futures.ThreadPoolExecutor(max_workers=1)  # the accounts file, mail
         self.welcome = ""             # said after signing in (the owner sets it in the game)
+        self.rollback = False         # fights use rollback netcode (the owner sets it in the game)
         self.auth = auth              # how players sign in (--auth)
         self.closed = closed          # no new accounts from the game (--register closed)
         self.guests = 0               # nickname-only players so far (--auth none): their made-up account numbers
@@ -264,6 +271,7 @@ class Server(asyncio.DatagramProtocol):
             if stored:
                 self.name = stored.encode("utf-8")[:60]
             self.welcome = accounts.meta("welcome")
+            self.rollback = accounts.meta("rollback") == "1"
         self.bad = {}        # ip -> [count of wrong invites, banned until]
         self.lobbies = {}    # code -> Lobby
         self.by_host = {}    # host address -> Lobby
@@ -396,7 +404,8 @@ class Server(asyncio.DatagramProtocol):
         if len(self.sessions) >= MAX_SESSIONS:
             return self.error(nonce, E_FULL, addr, gkey)
         sid = secrets.randbits(32) | 1
-        s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce, (lobby.gkey, gkey))
+        s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce, (lobby.gkey, gkey),
+                    self.rollback)
         self.sessions[sid] = s
         self.by_addr[lobby.addr] = (s, 0)
         self.by_addr[addr] = (s, 1)
@@ -425,11 +434,11 @@ class Server(asyncio.DatagramProtocol):
 
     def flags(self):
         if self.auth == acc.AUTH_NONE:
-            return F_GUESTS | F_PAGES
+            return F_GUESTS | F_PAGES | (F_ROLLBACK if self.rollback else 0)
         f = F_ACCOUNTS | (F_EMAILS if self.accounts and self.accounts.emails() else 0) | (F_CLOSED if self.closed else 0)
         if self.auth in (acc.AUTH_OFFER, acc.AUTH_PASSWORD):
             f |= F_PASSWORDS | (F_PASSWORDS_ONLY if self.auth == acc.AUTH_PASSWORD else 0)
-        return f | F_PAGES
+        return f | F_PAGES | (F_ROLLBACK if self.rollback else 0)
 
     def welcome_msg(self, rid, status, token, role, nick, gkey):
         flag = W_MUST_SET if gkey.must_set else 0
@@ -633,7 +642,8 @@ class Server(asyncio.DatagramProtocol):
                 answer = struct.pack("<BIBI", RESULT, rid, status, wait) + (put_str(shown, 20) if shown else b"")
             elif kind == SET_SERVER:
                 name, at = get_str(body, 0)
-                welcome, _ = get_str(body, at)
+                welcome, at = get_str(body, at)
+                rollback = body[at] if len(body) > at else 0
                 if gkey.role != acc.OWNER:
                     status = acc.NOT_ALLOWED
                 else:
@@ -644,6 +654,10 @@ class Server(asyncio.DatagramProtocol):
                     if welcome.strip():
                         self.welcome = "" if welcome.strip() == "-" else welcome.strip()[:200]
                         await run(a.set_meta, "welcome", self.welcome)
+                    if rollback in (1, 2):
+                        self.rollback = rollback == 2
+                        await run(a.set_meta, "rollback", "1" if self.rollback else "0")
+                        logging.info("the owner turned rollback %s", "on" if self.rollback else "off")
                     logging.info("the owner set the server's name %r and welcome %r", self.name.decode("utf-8"), self.welcome)
                 answer = struct.pack("<BIBI", RESULT, rid, status, 0)
         except (struct.error, IndexError):

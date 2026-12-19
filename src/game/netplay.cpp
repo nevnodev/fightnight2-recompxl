@@ -205,12 +205,14 @@ struct Rollback {
     uint8_t scene_flag = 0;        // 0x37C903 as it was before a replay (set while it runs: no scene is drawn)
 } rb;
 constexpr uint32_t kRbMax = 12;  // frames run on guesses at most; past that we wait, as lockstep does
+// on for a session paired by a server whose owner turned rollback on (PEER says so, the same to both sides)
+bool g_rb_session = false;
 bool RbOn() {
-    static const bool on = [] {
+    static const bool env = [] {
         const char* v = std::getenv("FN2_NET_ROLLBACK");
         return v && *v && *v != '0';
     }();
-    return on;
+    return env || g_rb_session;
 }
 bool SameIn(const In& a, const In& b) { return std::memcmp(&a, &b, sizeof(In)) == 0; }
 
@@ -1364,6 +1366,14 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         }
         lan.nonce = online.session;
         if (p == opened + 5 && n >= 22) online.peer_nick.assign((const char*)p + 22, std::min<int>(p[21], n - 22));
+        // the server's rollback setting for this session, after the nickname (older servers send none: off)
+        const int flags_at = 22 + (n >= 22 ? p[21] : 0);
+        const bool rollback = p == opened + 5 && n > flags_at && (p[flags_at] & 1);
+        if (rollback != g_rb_session) {
+            rb = Rollback{};
+            g_rb_session = rollback;
+        }
+        LOGR("net: online: this session uses %s netcode", RbOn() ? "rollback" : "lockstep");
         online.stage = Online::kPunch;
         online.punch_began = std::chrono::steady_clock::now();
         online.last = {};
@@ -1603,6 +1613,7 @@ bool OnlineRelayed() { return online.relayed; }
 
 
 bool LanHost(std::string& address) {
+    g_rb_session = false;  // a LAN session has no server to set rollback: FN2_NET_ROLLBACK only
     Init();
     if (g.on) return false;
     if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
@@ -1640,6 +1651,7 @@ bool LanHost(std::string& address) {
 }
 
 bool LanJoin() {
+    g_rb_session = false;  // a LAN session has no server to set rollback: FN2_NET_ROLLBACK only
     Init();
     if (g.on) return false;
     if (const char* p = std::getenv("FN2_NET_PORT")) lan.port = uint16_t(std::atoi(p));
