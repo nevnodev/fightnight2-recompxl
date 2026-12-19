@@ -24,6 +24,7 @@
 #include "kernel/kernel.h"
 #include "cpu/x86_context.h"
 
+namespace fn2 { void RbStacks(const char* where); std::string GameStack(); }  // watchdog.cpp
 namespace fn2::rb {
 void WhoFrame(uint32_t frame);  // rbwho.cpp
 bool WhoActive();
@@ -244,6 +245,27 @@ void TestFrame(X86Context& ctx, uint32_t frame) {
 // (code kSoundLo..kSoundHi), stay as they are; the rest, the game's own memory, is put back. Sound and streaming carry
 // on as if no rewind happened; the replayed frames are compared on the game's own pages only.
 constexpr uint32_t kSoundLo = 0x0022C000, kSoundHi = 0x00246000;
+// the fight's own state, as the net game checks it (netplay.cpp's StateHash): the random streams the fight draws from,
+// the twister, game time, both boxers' fight state, and here all of the match object 0x37FFD0
+uint32_t FightHash() {
+    uint32_t h = 2166136261u;
+    auto fnv = [&](const void* p, size_t n) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    };
+    for (uint32_t a : {0x351FB8u, 0x351FBCu, 0x351FC0u, 0x353BC0u, 0x395E9Cu, 0x37DE1Cu, 0x37FE34u}) fnv(kernel::HostPtr(a), 4);
+    if (const uint32_t fight = kernel::R32(0x360E4C)) {
+        const uint32_t list = kernel::R32(fight + 0x20);
+        for (uint32_t i = 0; list && i < 2; i++) {
+            const uint32_t b = kernel::R32(fight + 0x44) == 1 ? kernel::R32(list) : kernel::R32(list + i * 4);
+            if (b >= 0x10000 && mem::IsCommitted(b + 0x130) && mem::IsCommitted(b + 0x130 + 0x137))
+                fnv(kernel::HostPtr(b + 0x130), 0x138);
+        }
+    }
+    fnv(kernel::HostPtr(0x37FFD0), 0xD40);
+    return h;
+}
+
 struct Test2 {
     Copy saved;
     std::vector<uint32_t> keep;  // sorted
@@ -252,6 +274,7 @@ struct Test2 {
     X86Context regs{};
     std::vector<std::vector<uint64_t>> first;
     std::vector<uint32_t> first_regs[kSpan + 1];
+    uint32_t first_fight[kSpan + 1] = {};
     std::vector<std::vector<uint8_t>> first_bytes;  // the first run's F+1 pages, to show what differs
     uint32_t base = 0;
     uint32_t clock[2] = {};  // the frame clock (0x39D270, 0x39D274), whose page the sound thread shares
@@ -267,6 +290,16 @@ bool Ring() {
     static const bool on = std::getenv("FN2_RB_RING") != nullptr;
     return on;
 }
+// FN2_RB_FAST=1: the replayed frames are not drawn (the game's own skip: byte 0x37C901 set, the next run of the draw
+// task 0x10C390 clears it and returns), so they run back to back
+bool Fast() {
+    static const bool on = std::getenv("FN2_RB_FAST") != nullptr;
+    return on;
+}
+std::chrono::steady_clock::time_point g_replay_t0;
+// the game's own time between two pad updates (this file's checks left out): the cost of a replayed frame
+std::chrono::steady_clock::time_point g_hook_left;
+double g_game_ms = 0;
 bool Hold() {
     static const bool on = std::getenv("FN2_RB_HOLD") != nullptr;
     return on;
@@ -345,6 +378,7 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
             }
             t2.first.push_back(std::move(h));
             t2.first_regs[j] = Regs(ctx);
+            t2.first_fight[j] = FightHash();
             if (j == kSpan) {
                 const auto t0 = std::chrono::steady_clock::now();
                 if (Hold()) {
@@ -425,6 +459,9 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
                      copied, ms, locks);
                 t2.replay = true;
                 g_frame = t2.base;
+                g_replay_t0 = std::chrono::steady_clock::now();
+                g_game_ms = 0;
+                if (Fast()) *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 1;
             }
         } else {
             int apart = 0;
@@ -467,9 +504,21 @@ void Test2Frame(X86Context& ctx, uint32_t frame) {
                     LOGR("rb2:   %08X%s", t2.saved.va[i], w.c_str());
                 }
             }
+            if (Fast() && j < kSpan) *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 1;
+            if (Fast() && (j == 2 || j == 4) && t2.runs == 0)  // what the replay waits on between frames
+                for (int ms : {3, 7, 11})
+                    std::thread([ms] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                        LOGR("rb2: game thread %d ms after a replayed frame: %s", ms, GameStack().c_str());
+                    }).detach();
+            if (j == kSpan)
+                LOGR("rb2: %u frames replayed in %.1f ms, the game's own part %.1f ms%s", kSpan,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_replay_t0).count(),
+                     g_game_ms, Fast() ? " (not drawn)" : "");
             const bool regs_same = Regs(ctx) == t2.first_regs[j];
-            LOGR("rb2: replayed F+%u: %d of the game's pages differ%s%s", j, apart, where.c_str(),
-                 regs_same ? "" : ", registers differ");
+            const bool fight_same = FightHash() == t2.first_fight[j];
+            LOGR("rb2: replayed F+%u: fight state %s; %d of the game's pages differ%s%s", j, fight_same ? "SAME" : "DIFFERS",
+                 apart, where.c_str(), regs_same ? "" : ", registers differ");
             if (j == kSpan) {
                 t2.runs++;
                 t2.matched += apart == 0 && regs_same;
@@ -489,6 +538,7 @@ bool FrameClock() { return TestOn() && kernel::R32(0x37DE1C) != 0; }
 // the fight's pad update (netplay.cpp's hooks of 0x935A0 and 0x231940), before the game's own
 void FightFrame(X86Context& ctx, int poller) {
     const uint32_t guest_esp = ctx.esp;
+    RbStacks(poller == 1 ? "pad update 0x935A0" : "pad update 0x231940");
     if (WhoActive()) {
         static uint32_t who_frame = 0;
         if (kernel::R32(0x37DE1C) != 0 && poller == 1) WhoFrame(++who_frame);
@@ -498,7 +548,11 @@ void FightFrame(X86Context& ctx, int poller) {
         if (FrameClock()) {
             kernel::W32(0x39D270, kernel::R32(0x39D270) + 2);
             kernel::W32(0x39D274, kernel::R32(0x39D274) + 2);
-            if (Test2On()) Test2Frame(ctx, ++g_frame);
+            if (Test2On()) {
+                if (t2.replay) g_game_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_hook_left).count();
+                Test2Frame(ctx, ++g_frame);
+                g_hook_left = std::chrono::steady_clock::now();
+            }
             else TestFrame(ctx, ++g_frame);
         }
         return;

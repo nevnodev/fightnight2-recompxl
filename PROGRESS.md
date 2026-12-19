@@ -47,8 +47,17 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   again. A rewind applies the logs newest first. Cost: about 570 pages a frame, hold and close 0.7-1.6 ms a frame.
   Checked against a full copy: after undoing 8 frames the memory equals the copy at F but 1-2 words in 0x2C0000,
   a page a host thread writes (left alone by design).
-- Next: replay several frames inside one displayed frame (draw and the frame wait skipped), then inputs from the net
-  game: predict the other player's pad, rewind and replay when the real one differs.
+- The frame: a task scheduler (0x14C920 > 0x14C730, run from an APC: 0x24A8BC > 0x249150 > 0x169770 > 0x168620)
+  runs the fight task 0x14C670 (the pad update 0x935A0, two a drawn frame) and the draw task 0x10C390 (> the present
+  0x218960). The draw task has the game's own skip: byte 0x37C901 set, its next run clears it and returns.
+- Replay without drawing (FN2_RB_FAST=1, 0x37C901 set before each replayed draw): the game's own part of 8 replayed
+  frames is 6-7 ms (0.8 ms a frame); drawn, 70-900 ms. The fight's state (netplay.cpp's StateHash: random streams,
+  twister, game time, both boxers' 0x138 bytes, plus all of the match object 0x37FFD0) is the SAME as the first run at
+  every replayed frame, drawn or not, in every cycle (5 of 5, 8 frames each). What differs without drawing is the
+  draw's own memory, which the next drawn frame rebuilds.
+- So a rollback costs about 1.3 ms a frame to save, and for 8 frames back about 3 ms to undo and 7 ms to replay.
+- Next: in the net game, play on with a guess of the other player's pad (the last one) and no input delay; when the
+  real pad for an earlier frame differs from the guess, undo to that frame and replay to now, not drawn.
 
 ### 2026-12-19 - Backups: the launcher's backups folder, server backups; updates optional
 - NevEd: updates optional, a backups folder that holds them all (deletable whole), server backups; GitHub later.

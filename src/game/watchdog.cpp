@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -202,17 +203,48 @@ void Frame() {
 }
 }  // namespace
 void StartBootWatch() { BootWatch(); }
+// the calling thread's own stack, named (research: where in the game a hook runs)
+std::string HereStack() {
+    if (g_exports.empty()) ReadExports();
+    void* frames[40];
+    const USHORT n = RtlCaptureStackBackTrace(1, 40, frames, nullptr);
+    std::string s;
+    for (USHORT i = 0; i < n; i++) {
+        const std::string nm = Name(reinterpret_cast<DWORD64>(frames[i]));
+        if (nm.rfind("sub_", 0) != 0) continue;  // the game's functions only
+        s += (s.empty() ? "" : " < ") + nm;
+    }
+    return s;
+}
+// the game thread's stack as it is now, from another thread (research: what a frame waits on)
+std::string GameStack() {
+    if (!g_game) return "no game thread";
+    if (g_exports.empty()) ReadExports();
+    DWORD64 at[kDepth];
+    const int n = Capture(g_game, at);
+    std::string s;
+    for (int i = 0; i < n; i++) s += (s.empty() ? "" : " < ") + Name(at[i]);
+    return s;
+}
+void RbStacks(const char* where) {
+    static const bool on = std::getenv("FN2_RB_STACKS") != nullptr;
+    static std::atomic<int> said{0};
+    if (!on || kernel::R32(0x37DE1C) == 0) return;  // in a fight
+    if (said.fetch_add(1) < 12) LOGR("rbstack: %s: %s", where, HereStack().c_str());
+}
 }  // namespace fn2
 
 X86_EXTERN_FUNC(__imp__sub_00218960);
 X86_FUNC(sub_00218960) {
     fn2::Frame();
+    fn2::RbStacks("present 0x218960");
     __imp__sub_00218960(ctx, base);
 }
 
 X86_EXTERN_FUNC(__imp__sub_00219000);
 X86_FUNC(sub_00219000) {
     fn2::Frame();
+    fn2::RbStacks("present 0x219000");
     __imp__sub_00219000(ctx, base);
 }
 
