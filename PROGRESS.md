@@ -38,7 +38,13 @@ Evidence (rbduo.ps1, two copies on this PC, 50 ms added lag, FN2_NET_RB_FROM=30,
 - Now: 300 s, frames ~5900, hundreds of rewinds (2 to 9 frames, 5 to 45 ms), no desync, no stream error, no stall.
   The cause of the streamer error was files opened and closed inside a rewound window (the handle table).
 
-Next: higher lag (100+ ms), a fight to its end and the menus after, then a real two-PC test.
+Then at 120 ms lag (replays of up to 13 frames) one side parted after about 4 minutes. Every-frame traces on both
+copies (FN2_NET_TRACE=2, new) showed why: a replay skipped drawing (0x37C901), and what that skips also draws from
+the shared random streams (a knockdown's effects, 274 draws by 0x11ADBB), so a replay over such a moment parted the
+sides. Replays now draw normally (the old skip is FN2_NET_RB_FAST). Vertical blanks are also held off from each save
+point to its release, so the title's blank callback never writes memory mid-rewind.
+Result at 120 ms: a 300 s run (frame ~4000) with no desync. Drawn replays cost speed (this PC runs both copies at
+about 12 frames a second, so the waits are long here); a real two-PC test is the next step.
 
 ### 2026-12-19 - Rollback netcode: a rewind that works (worker threads held at their waits, undo logs every frame)
 - NevEd: keep going on rollback. New approach, after the three failed ones below.

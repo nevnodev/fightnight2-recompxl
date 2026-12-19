@@ -281,8 +281,12 @@ void Trace(const char* fmt, ...) {
     va_start(ap, fmt);
     std::vsnprintf(b, sizeof b, fmt, ap);
     va_end(ap);
-    if (g_after > 0) {
-        g_after--;
+    static const bool all = [] {
+        const char* v = std::getenv("FN2_NET_TRACE");
+        return v && std::strcmp(v, "2") == 0;
+    }();  // FN2_NET_TRACE=2: every line to the log as it comes
+    if (all || g_after > 0) {
+        if (!all) g_after--;
         LOGR("net: %s", b);
         return;
     }
@@ -811,15 +815,17 @@ void Step(int poller) {
     const bool guessed = RbOn() && !rb.guess.empty() && rb.guess.begin()->first < g.frame;  // state built on a guess
     if (g.frame > uint32_t(g.delay) + 1 && !guessed) g.my_hash[Key(g.epoch, g.frame)] = hash;
     const bool replaying = rb.replay_to && g.frame < rb.replay_to;
-    if (rb.replay_to && g.frame >= rb.replay_to) {
-        rb.replay_to = 0;
+    // FN2_NET_RB_FAST: a replayed frame draws nothing: the draw task 0x10C4B0 skips the scene while 0x37C903 is set,
+    // and its tail 0x10C390 the rest when 0x37C901 is (and clears it). Off by default: what that skips also draws
+    // from the random streams (a knockdown's effects, 0x11ADBB's), so a replay over one parts the sides
+    static const bool fast = std::getenv("FN2_NET_RB_FAST") != nullptr;
+    if (fast && rb.replay_to && g.frame >= rb.replay_to) {
         *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 0;  // drawn again from here
         *static_cast<uint8_t*>(kernel::HostPtr(0x37C903)) = rb.scene_flag;
     }
-    // a replayed frame draws nothing: the draw task 0x10C4B0 skips the scene while 0x37C903 is set, and its tail
-    // 0x10C390 the rest when 0x37C901 is (and clears it)
+    if (rb.replay_to && g.frame >= rb.replay_to) rb.replay_to = 0;
     static const bool no_scene = std::getenv("FN2_NET_RB_NOSCENE") != nullptr;
-    if (replaying) {
+    if (fast && replaying) {
         *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 1;
         if (no_scene) *static_cast<uint8_t*>(kernel::HostPtr(0x37C903)) = 1;
     }

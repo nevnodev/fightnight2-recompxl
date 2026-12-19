@@ -616,7 +616,8 @@ struct NetRing {
     std::map<uint32_t, std::shared_ptr<d3d::HostState>> d3d;  // frame -> the D3D layer's own state
     std::map<uint32_t, std::shared_ptr<dsound::HostState>> snd;  // frame -> the sound layer's
     std::map<uint32_t, std::vector<std::pair<std::weak_ptr<kernel::Object>, uint64_t>>> files;  // -> file positions
-    std::map<uint32_t, kernel::HandleTable> handles;  // -> the handle table
+    std::map<uint32_t, kernel::HandleTable> handles;
+    std::unique_lock<std::mutex> vblank;  // the D3D layer's vertical blanks, kept out from a boundary to its release  // -> the handle table
     std::map<uint32_t, std::vector<kernel::ObjectState>> objs;  // -> events', semaphores', mutants' states
     bool holding = false;
 } nr;
@@ -650,6 +651,8 @@ bool NetBoundary(X86Context& ctx, uint32_t frame) {
     if (!nr.on) return false;
     volatile int here = 0;
     const std::array<uint64_t, 3> at{ctx.esp, kernel::R32(ctx.esp), reinterpret_cast<uintptr_t>(&here)};
+    // no vertical blank from here to NetRelease: its count and the title's callback stay with the memory they are in
+    if (!nr.vblank.owns_lock()) nr.vblank = std::unique_lock<std::mutex>(d3d::VBlankLock());
     std::vector<kernel::Held> h;
     bool ok = kernel::HoldOthers(300, h);
     // a thread caught at an odd wait (a file read, a sound lock) is let go on a moment until it waits where it did at
@@ -720,6 +723,7 @@ bool NetBoundary(X86Context& ctx, uint32_t frame) {
 }
 void NetRelease() {
     if (nr.holding) kernel::ReleaseOthers(), nr.holding = false;
+    if (nr.vblank.owns_lock()) nr.vblank.unlock();
 }
 // back from the start of frame `now` to the start of frame `to` (the others held): memory, registers. False: not
 // possible (too far, or the threads waited elsewhere then)
