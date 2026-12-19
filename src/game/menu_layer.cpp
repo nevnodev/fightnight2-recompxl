@@ -228,19 +228,15 @@ void MenuLayerStep(X86Context& ctx) {
     if (!title) g_left = -1;
     if (g_left >= 0 && ++g_left > 600) g_left = -1;  // the screen never changed (a row that leads nowhere): back
     const bool want = title && g_left < 0 && TitleIdle();
-    static bool was_title = false;  // the title was up at the last step: our menu back on the same visit
-    const bool new_visit = title && !was_title;
-    was_title = title;
     if (want != g_on) {
         if (want) {
             g_moves = 0, g_press = false, g_point = -1;
             g_shown_ms = NowMs();
-            // a new visit's screen name is read by the reader with our row; back from a popup, we say it
+            // said at once, on a new visit too (the reader's own gathering of the title's texts waits for the screen's
+            // animations to end, seconds later): what it was gathering is dropped
             MenuOwnFocus(kTitle[g_sel].say);
-            if (!new_visit) {
-                MenuOwnShown(kTitle[g_sel].say);  // whatever the reader was gathering for the title is dropped
-                ::Speak((std::string("Main menu. ") + kTitle[g_sel].say).c_str());
-            }
+            MenuOwnShown(kTitle[g_sel].say);
+            ::Speak((std::string("Main menu. ") + kTitle[g_sel].say).c_str());
             LOGR("fn2: own menus: the title menu up (row %d)", int(g_sel));
         } else {
             LOGR("fn2: own menus: the title menu down");
@@ -259,7 +255,7 @@ void MenuLayerStep(X86Context& ctx) {
     const int moves = g_moves.exchange(0);
     const int point = g_point.exchange(-1);
     int to = sel;
-    if (moves) to = std::clamp(sel + moves, 0, kRows - 1);
+    if (moves) to = ((sel + moves) % kRows + kRows) % kRows;  // round from the top to the bottom, as the game's menus
     if (point >= 0) to = point;
     if (to != sel) {
         g_sel = sel = to;
@@ -270,7 +266,9 @@ void MenuLayerStep(X86Context& ctx) {
     if (!g_press.exchange(false)) return;
     const Row& r = kTitle[sel];
     LOGR("fn2: own menus: %s", r.say);
-    MenuAskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=confirm"});
+    // a row that changes the screen plays the game's own "forward" whoosh, as its title rows do; ours (a menu or a
+    // question over the title) its confirm
+    MenuAskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", r.fn ? "id=forward" : "id=confirm"});
     g_on = false;
     g_left = 0;
     if (sel == kNetplay) {
