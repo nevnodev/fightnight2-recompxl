@@ -1085,6 +1085,9 @@ void MenuOnCommand(const char* cmd) {
 // a text field got its text: id is what the movie set ("$1000"), text what it shows after lookup ("PLAY NOW")
 void MenuOnText(const char* id, const char* text_in) {
     if (id && !StrCmpNA_(id, "$FN2M", 5) && (id[5] == 'T' || fn2::OwnMenuUp() || GetTickCount64() < g_own_until)) return;
+    // the game's popup our real menus are drawn over ($FN2POP0..3, YES and NO): its buttons redraw as the cursor moves
+    // under our rows, but they are not on the screen to pick
+    if (id && !StrCmpNA_(id, "$FN2POP", 7) && fn2::OwnMenuUp()) return;
     char text[MAX_TEXT];
     Copy(text, text_in);
     // names use a control character between first and last name; "OPPONENT: X<ctl>TIME TO FIGHT: ..." between lines
