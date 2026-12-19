@@ -173,6 +173,13 @@ makes one now. To restore: `systemctl stop fn2-server`, unpack the archive, copy
 (`chown fn2`) and `etc/*` into `/etc`, then `systemctl start fn2-server`. Keep a copy off the server too: these live on
 the same disk as the server.
 
+To copy them off the server (Google Drive, Dropbox, S3, anything rclone supports): install rclone, make a remote with
+`rclone config` (an rclone `crypt` remote over it is best, since the archives hold the server's key and its mail
+password; keep the crypt password somewhere other than the server, or the copies cannot be opened without it), then
+put `FN2_BACKUPS_REMOTE=yourremote:fn2-server-backups` in `/etc/fn2-backup.env`. After each backup the folder is
+mirrored there, so the remote holds the same newest 14. To restore from it: `rclone copy yourremote:fn2-server-backups
+/tmp/b` on any machine with that rclone config.
+
 ## Firewall
 
 Open the UDP port, and keep SSH open before you turn a firewall on:

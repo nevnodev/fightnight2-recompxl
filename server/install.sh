@@ -50,14 +50,19 @@ chmod 755 /usr/local/bin/fn2-account
 install -m 755 fn2_backup.py /opt/fn2-server/fn2_backup.py
 cat > /usr/local/bin/fn2-backup <<'EOF2'
 #!/bin/sh
+# /etc/fn2-backup.env (optional): FN2_BACKUPS_REMOTE=remote:folder copies each backup off the server with rclone
+set -a; [ -f /etc/fn2-backup.env ] && . /etc/fn2-backup.env; set +a
 exec /usr/bin/python3 /opt/fn2-server/fn2_backup.py "$@"
 EOF2
 chmod 755 /usr/local/bin/fn2-backup
 cat > /etc/systemd/system/fn2-backup.service <<'EOF2'
 [Unit]
 Description=Fight Night Round 2 server backup
+Wants=network-online.target
+After=network-online.target
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/fn2-backup.env
 ExecStart=/usr/bin/python3 /opt/fn2-server/fn2_backup.py
 EOF2
 cat > /etc/systemd/system/fn2-backup.timer <<'EOF2'
