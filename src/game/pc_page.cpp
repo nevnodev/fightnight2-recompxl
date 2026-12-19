@@ -37,6 +37,7 @@
 
 namespace fn2 {
 extern bool smooth_motion, skip_intro, modern_buttons, unlock_all, hide_hud;
+extern uint32_t classic_loading;  // classic_loading.cpp: 0 off, 1/2/3 10/20/30 s
 
 namespace {
 enum Kind { kBool, kList };
@@ -105,8 +106,10 @@ const std::vector<Row>& Rows() {
          [] { return int(S().alpha_coverage); }, [](int v) { S().alpha_coverage = v != 0; }},
         {"bHud", 18, 391, {400, 401}, {0, 1}, "HUD", {"OFF", "ON"}, [] { return int(!hide_hud); },
          [](int v) { hide_hud = v == 0; }},
-        {"bAutosave", 19, 243, {252, 253}, {0, 1}, "SHOW FRAMES A SECOND", {"OFF", "ON"}, [] { return int(S().show_fps); },
-         [](int v) { S().show_fps = v != 0; }},
+        // (SHOW FRAMES A SECOND gave its row to classic loading, NevEd 2026-12-19; still in the launcher's settings)
+        {"bAutosave", 19, 243, {252, 253}, {0, 1}, "CLASSIC LOADING SCREENS", {"OFF", "ON"},
+         [] { return int(classic_loading != 0); },
+         [](int v) { if ((v != 0) != (classic_loading != 0)) classic_loading = v ? 2 : 0; }},  // on: 20 s
         {"bVibration", 20, 264, {273, 274}, {0, 1}, "PAUSE WHEN NOT IN FRONT", {"OFF", "ON"},
          [] { return int(S().pause_unfocused); }, [](int v) { S().pause_unfocused = v != 0; }},
         {"nLanguage", 21, 26, {35, 36, 37}, {0, 1, 2}, "MSAA", {"OFF", "2X", "4X"},
@@ -273,7 +276,7 @@ game:
 namespace fn2 {
 namespace {
 const char* const kFightRows[7] = {"b3Knockdown", "nNumRounds", "bIllegalBlows", "nAudioType", "nLanguage",
-                                   "nRoundLength", "bAutosave"};  // smooth motion, frame cap, vsync, scale, MSAA, AA, fps
+                                   "nRoundLength", "bAutosave"};  // smooth motion, frame cap, vsync, scale, MSAA, AA, classic loading
 const uint16_t kFightLabelIds[7] = {0x25C, 0x277, 0x259, 0x25A, 0x25B, 0x264, 0x25D};  // the rows' own labels
 std::atomic<bool> g_fight{false};     // the panel is ours
 std::atomic<bool> g_building{false};  // inside the panel's build
