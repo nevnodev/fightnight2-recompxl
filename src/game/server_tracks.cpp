@@ -278,6 +278,15 @@ void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
     }).detach();
 }
 
+// menus.cpp, the server left (LEAVE ... YES): its songs no longer used; the player's own from the next start
+void ServerTracksLeave() {
+    std::error_code ec;
+    if (ReadFile(Root() / "active.txt").empty()) return;
+    fs::remove(Root() / "active.txt", ec);
+    LOGR("server tracks: the server left: the player's own songs from the next start");
+    Note("Your own songs play from the next time you start the game.");
+}
+
 // menus.cpp, each tick: a note for the player (once), else empty
 std::string ServerTracksNote() {
     std::lock_guard<std::mutex> hold(g_note_lock);

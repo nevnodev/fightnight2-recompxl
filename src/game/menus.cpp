@@ -64,6 +64,7 @@ bool PopupShown(X86Context& ctx);                // menu_hover.cpp: a popup is u
 void LanButton(int button);                      // below
 void ServerTracksSync(const std::string& host, uint16_t port, bool on);  // server_tracks.cpp
 std::string ServerTracksNote();
+void ServerTracksLeave();  // the server left: its songs no longer used
 void LanRulesHost();                             // lan_rules.cpp
 bool LanRulesOpening();
 bool LanRulesMode();
@@ -440,7 +441,7 @@ namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
                  JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
-                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk };
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
 enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page,
                  CheckOtp };
@@ -1695,6 +1696,7 @@ void LanButton(int button) {
         g_back = false;
         if (button == 0) g_pick = true, g_next = Pop::None;
         else if (g_up == Pop::ServerSet && SwitchesChanged()) g_back_sfx = true, g_next = SaveSwitches();
+        else if (g_up == Pop::Online) g_next = Pop::LeaveAsk;  // leaving the server: asked first
         else if (g_back_sfx = true, (g_next = Back()) == Pop::None) g_close = true;  // back to the title's own rows: at the next tick
         return;
     }
@@ -2016,6 +2018,17 @@ void LanButton(int button) {
         break;
     case Pop::PageAsk:
         g_next = button == 0 && g_page_pick < g_page_rows.size() ? AskPage(g_page_rows[g_page_pick].arg, "yes") : Pop::Page;
+        break;
+    case Pop::LeaveAsk:
+        if (button == 0) {  // left: what the server gave is put back to the player's own, then the menu before it
+            ServerTracksLeave();
+            net::OnlineStop();
+            if (!g_trail.empty() && g_trail.back() == Pop::Online) g_trail.pop_back();
+            g_next = g_trail.empty() ? Pop::None : g_trail.back();
+            LOGR("fn2: menus: left the server");
+        } else {
+            g_next = Pop::Online;
+        }
         break;
     case Pop::UpdateAsk:
         if (button == 0 && StartLauncher()) g_next = Pop::None;
@@ -2424,6 +2437,12 @@ bool LanPopup() {
         break;
     case Pop::UpdateAsk:
         title = "UPDATE", text = g_update_text, b0 = "UPDATE", b1 = "NOT NOW";
+        break;
+    case Pop::LeaveAsk:
+        title = "ONLINE";
+        text = "LEAVE " + (g_server_name.empty() ? std::string("THE SERVER") : Upper(g_server_name)) +
+               "? WHAT THE SERVER SET, SUCH AS ITS SONGS, GOES BACK TO YOUR OWN. YOU STAY SIGNED IN FOR NEXT TIME.";
+        b0 = "YES", b1 = "NO";
         break;
     case Pop::WaitHost:
         if (g_online) {
