@@ -5,7 +5,7 @@
 // shots, one paused replay frame at each setting) changes a setting at once, not saved, each time it appears: render
 // (percent), msaa (0-3), edge (off fxaa smaa), sharpen (percent), aspect (0 screen, 1 4:3, 2 16:9, 3 fill), hud (0 1).
 // CHARS:text types text into an online popup's box (as the keyboard would), once each time it appears; OKKEY and
-// CANCELKEY press Enter and Escape there.
+// CANCELKEY press Enter and Escape there. TAP:NAME:n (any n, to tell taps apart) presses NAME for 4 polls, once.
 #include <algorithm>
 #include <cstring>
 #include <atomic>
@@ -126,6 +126,8 @@ void FilePad(input::Pad& pad) {
     static uint8_t analog[8] = {};
     static int16_t lx = 0, ly = 0, rx = 0, ry = 0;
     static bool shot = false;
+    static int tap_polls = 0;
+    static std::string tap;
     if (every++ % 6 == 0) {
         buttons = 0, lx = ly = rx = ry = 0;
         std::fill(std::begin(analog), std::end(analog), uint8_t(0));
@@ -154,7 +156,7 @@ void FilePad(input::Pad& pad) {
                 if (k == "RSU") ry = 32767;
                 if (k == "RSD") ry = -32767;
                 if (k == "SHOT") shot_now = true;
-                if (k.rfind("SET:", 0) == 0 || k.rfind("CHARS:", 0) == 0) sets.push_back(k);
+                if (k.rfind("SET:", 0) == 0 || k.rfind("CHARS:", 0) == 0 || k.rfind("TAP:", 0) == 0) sets.push_back(k);
                 if (k == "OKKEY" || k == "CANCELKEY") sets.push_back(k == "OKKEY" ? "CHARS:\r" : "CHARS:\x1b");
             }
             std::fclose(f);
@@ -166,6 +168,12 @@ void FilePad(input::Pad& pad) {
         static std::vector<std::string> sets_before;
         for (const std::string& kv0 : sets) {
             if (std::find(sets_before.begin(), sets_before.end(), kv0) != sets_before.end()) continue;
+            if (kv0.rfind("TAP:", 0) == 0) {
+                const size_t c = kv0.find(':', 4);
+                tap = kv0.substr(4, c == std::string::npos ? std::string::npos : c - 4), tap_polls = 4;
+                LOGR("fn2: FN2_PAD_FILE tap %s", tap.c_str());
+                continue;
+            }
             if (kv0.rfind("CHARS:", 0) == 0) {
                 OnlineTypeTest(kv0.substr(6));
                 continue;
@@ -186,6 +194,18 @@ void FilePad(input::Pad& pad) {
             LOGR("fn2: FN2_PAD_FILE set %s", kv.c_str());
         }
         sets_before = sets;
+    }
+    if (tap_polls > 0) {
+        tap_polls--;
+        static const std::pair<const char*, int> kTaps[] = {
+            {"UP", input::kUp}, {"DOWN", input::kDown}, {"LEFT", input::kLeft}, {"RIGHT", input::kRight},
+            {"START", input::kStart}, {"BACK", input::kBack}, {"A", input::kA}, {"B", input::kB}, {"X", input::kX},
+            {"Y", input::kY}};
+        for (const auto& [name, c] : kTaps)
+            if (tap == name) {
+                if (c < input::kA) pad.buttons |= uint16_t(1u << c);
+                else pad.analog[c - input::kA] = 255;
+            }
     }
     pad.connected = true;
     pad.buttons |= buttons;

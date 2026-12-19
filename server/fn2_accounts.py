@@ -331,7 +331,7 @@ class Accounts:
             return BANNED, "", 0, 0
         if not hmac.compare_digest(device_hash, self.hash(b"device", device)) or not same_area(ip, last_ip, self.ip_bits):
             self.db.execute("DELETE FROM devices WHERE token_hash=?", (th,))
-            logging.info("%s: login pass from another device or area (%s, last %s): FN code needed", nick, ip, last_ip)
+            logging.info("%s: login pass from another device or area (%s, last %s): signing in again", nick, ip, last_ip)
             return SIGN_IN_AGAIN, "", 0, 0
         self.db.execute("UPDATE devices SET last_ip=?, last_seen=? WHERE token_hash=?", (ip, now, th))
         self.db.execute("UPDATE accounts SET last_seen=? WHERE id=?", (now, aid))
