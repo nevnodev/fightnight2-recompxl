@@ -22,6 +22,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Rollback netcode: a five-minute two-copy fight stays identical (host layers rewound with memory)
+
+What changed (FN2_NET_ROLLBACK=1 only; lockstep is untouched):
+- Each saved frame now also keeps the host-side state that sits beside guest memory, and a rewind puts it back:
+  the D3D HLE's state (`d3d::SaveHostState`), DSOUND's voices and pending callbacks (`dsound::SaveHostState`),
+  open files' positions, events'/semaphores'/mutants' dispatcher state, and the handle table with its next number.
+- Pages committed or freed mid-fight are tracked (`mem::g_on_commit`); held worker threads' registers are restored.
+- A frame is only saved once every worker thread waits where it did at the previous save (brief re-holds), so a
+  rewind is never refused because a thread was caught mid-task.
+
+Evidence (rbduo.ps1, two copies on this PC, 50 ms added lag, FN2_NET_RB_FROM=30, random pads):
+- Before: stayed identical to frame ~2700, then the sound engine locked up; with sound rewound, to ~3430, then a
+  refused rewind; with canonical saves, to ~3000, then the audio streamer's error (0x14C460) hang screen.
+- Now: 300 s, frames ~5900, hundreds of rewinds (2 to 9 frames, 5 to 45 ms), no desync, no stream error, no stall.
+  The cause of the streamer error was files opened and closed inside a rewound window (the handle table).
+
+Next: higher lag (100+ ms), a fight to its end and the menus after, then a real two-PC test.
+
 ### 2026-12-19 - Rollback netcode: a rewind that works (worker threads held at their waits, undo logs every frame)
 - NevEd: keep going on rollback. New approach, after the three failed ones below.
 - Who writes what (src/game/rbwho.cpp, FN2_RB_WHO=1): every guest page made read-only for 2 fight frames; each write
