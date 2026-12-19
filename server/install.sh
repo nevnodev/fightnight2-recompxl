@@ -45,6 +45,34 @@ exec runuser -u fn2 -- /usr/bin/python3 /opt/fn2-server/fn2_server.py account "$
 EOF2
 chmod 755 /usr/local/bin/fn2-account
 
+# daily backups of the accounts, invites, pages, key and settings into /var/backups/fn2-server (fn2_backup.py), the
+# last 14 kept; fn2-backup makes one now
+install -m 755 fn2_backup.py /opt/fn2-server/fn2_backup.py
+cat > /usr/local/bin/fn2-backup <<'EOF2'
+#!/bin/sh
+exec /usr/bin/python3 /opt/fn2-server/fn2_backup.py "$@"
+EOF2
+chmod 755 /usr/local/bin/fn2-backup
+cat > /etc/systemd/system/fn2-backup.service <<'EOF2'
+[Unit]
+Description=Fight Night Round 2 server backup
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/fn2-server/fn2_backup.py
+EOF2
+cat > /etc/systemd/system/fn2-backup.timer <<'EOF2'
+[Unit]
+Description=Fight Night Round 2 server backup, daily
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=15min
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF2
+systemctl daemon-reload
+systemctl enable --now fn2-backup.timer >/dev/null
+
 # the firewall: open the game's UDP port (and keep SSH open) where ufw is in use
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     ufw allow "$PORT/udp" >/dev/null

@@ -165,6 +165,14 @@ that folder's files, `latest.json` and `latest.json.sig` into `/var/lib/fn2-serv
 what that signature covers, so the server can't hand out anything else. A launcher checks at each start; the game
 offers players with an older version an UPDATE button (it closes and opens the launcher).
 
+## Backups
+
+install.sh sets up a daily backup (the fn2-backup timer, 04:30 server time): the accounts, invite codes, pages, the
+server's key and its settings, as one archive in `/var/backups/fn2-server` (root only), the last 14 kept. `fn2-backup`
+makes one now. To restore: `systemctl stop fn2-server`, unpack the archive, copy `state/*` into `/var/lib/fn2-server`
+(`chown fn2`) and `etc/*` into `/etc`, then `systemctl start fn2-server`. Keep a copy off the server too: these live on
+the same disk as the server.
+
 ## Firewall
 
 Open the UDP port, and keep SSH open before you turn a firewall on:
