@@ -303,9 +303,11 @@ bool HoverPointer(float& u, float& v, bool& moved) {
     return true;
 }
 
+void HoverMouse();  // punch_input.cpp: the mouse's counts since the last take, to HoverMove
 void HoverDraw() {
     ImGuiIO& io = ImGui::GetIO();
     g_win_w = io.DisplaySize.x, g_win_h = io.DisplaySize.y;
+    if (Active()) HoverMouse();
     if (!Active() || NowMs() - g_last_move_ms > 4000) return;
     float x, y, fw, fh;
     Frame(io.DisplaySize.x, io.DisplaySize.y, x, y, fw, fh);

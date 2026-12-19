@@ -286,8 +286,11 @@ void RunScript(float& dx, float& dy) {
     }
 }
 
-// the mouse since the last poll in counts (y up; sensitivity and invert applied) and the poll's interval (s)
+// the mouse since the last poll in counts (y up; sensitivity and invert applied) and the poll's interval (s). Taken on
+// the game thread (controller 1's poll) and, out of a fight, the render thread (HoverMouse): one at a time.
+std::mutex g_mouse_lock;
 bool MouseCounts(float& cx, float& cy, float& dt) {
+    std::lock_guard<std::mutex> hold(g_mouse_lock);
     static Clock::time_point last = Clock::now();
     const Clock::time_point now = Clock::now();
     dt = std::clamp(std::chrono::duration<float>(now - last).count(), 0.001f, 0.1f);
@@ -694,6 +697,14 @@ void KeyTrace(const input::Pad& pad) {
 
 bool HoverMove(float cx, float cy);  // src/game/menu_hover.cpp
 void HoverPad(input::Pad& pad);
+
+// the render thread, each frame drawn out of a fight: the menus' pointer follows the mouse at the frame rate, not only
+// at the game's polls (which come unevenly in the menus, so a pointer moved only there jumps)
+void HoverMouse() {
+    if (ScriptOn() || InFight()) return;
+    float cx = 0, cy = 0, dt = 0;
+    if (MouseCounts(cx, cy, dt)) HoverMove(cx, cy);
+}
 
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
