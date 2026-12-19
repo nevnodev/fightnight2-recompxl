@@ -226,6 +226,31 @@ std::string GameStack() {
     for (int i = 0; i < n; i++) s += (s.empty() ? "" : " < ") + Name(at[i]);
     return s;
 }
+// every other thread's stack that is in the game's code, logged (research: what a thread not at a wait is doing)
+void AllStacks(const char* why) {
+    if (g_exports.empty()) ReadExports();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    THREADENTRY32 te{};
+    te.dwSize = sizeof te;
+    const DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+        HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+        if (!t) continue;
+        DWORD64 frames[kDepth];
+        const int n = Capture(t, frames);
+        CloseHandle(t);
+        std::string stack;
+        bool game = false;
+        for (int i = 0; i < n; i++) {
+            const std::string nm = Name(frames[i]);
+            game |= nm.rfind("sub_", 0) == 0;
+            stack += (i ? " < " : "") + nm;
+        }
+        if (game) LOGR("rbstack: %s: thread %lx: %s", why, te.th32ThreadID, stack.c_str());
+    }
+    CloseHandle(snap);
+}
 void RbStacks(const char* where) {
     static const bool on = std::getenv("FN2_RB_STACKS") != nullptr;
     static std::atomic<int> said{0};

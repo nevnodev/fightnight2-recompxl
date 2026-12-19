@@ -8,6 +8,7 @@
 //  - the host stack pointer and the guest esp at the hook each frame: the same every frame means a rewind can return to
 //    this point by restoring memory and the registers alone.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -15,13 +16,17 @@
 #include <vector>
 #include <bitset>
 #include <unordered_map>
+#include <map>
 
 #include <chrono>
 #include <thread>
+#include <mutex>
 
 #include "core/log.h"
 #include "kernel/memory.h"
 #include "kernel/kernel.h"
+#include "xdk/d3d8.h"
+#include "xdk/dsound.h"
 #include "cpu/x86_context.h"
 
 namespace fn2 { void RbStacks(const char* where); std::string GameStack(); }  // watchdog.cpp
@@ -596,3 +601,242 @@ void FightFrame(X86Context& ctx, int poller) {
 }
 
 }  // namespace fn2::rb
+
+namespace fn2::rb { const std::vector<uint32_t>& RingSkipped(); }
+// The net game's rollback (netplay.cpp, FN2_NET_ROLLBACK=1): rbring.cpp's undo logs over a fight, a frame's start
+// recorded at each fight pad update (registers, and where the other guest threads wait, held there meanwhile).
+namespace fn2::rb {
+namespace {
+struct NetRing {
+    bool on = false;
+    std::map<uint32_t, X86Context> regs;                 // frame -> registers at its start
+    std::map<uint32_t, std::vector<kernel::Held>> held;  // frame -> the other threads' waits at its start
+    std::map<uint32_t, std::array<uint64_t, 3>> where;   // frame -> guest esp, guest return address, host stack
+    std::map<uint32_t, std::vector<X86Context>> others;  // frame -> the held threads' registers (as held, by id)
+    std::map<uint32_t, std::shared_ptr<d3d::HostState>> d3d;  // frame -> the D3D layer's own state
+    std::map<uint32_t, std::shared_ptr<dsound::HostState>> snd;  // frame -> the sound layer's
+    std::map<uint32_t, std::vector<std::pair<std::weak_ptr<kernel::Object>, uint64_t>>> files;  // -> file positions
+    std::map<uint32_t, std::vector<kernel::ObjectState>> objs;  // -> events', semaphores', mutants' states
+    bool holding = false;
+} nr;
+std::vector<kernel::Held> Sorted(std::vector<kernel::Held> v) {
+    std::sort(v.begin(), v.end(), [](const kernel::Held& a, const kernel::Held& b) { return a.id < b.id; });
+    return v;
+}
+}  // namespace
+
+constexpr size_t kNetRing = 20;
+
+void NetRingStart() {
+    if (nr.on) return;
+    RingStart(kNetRing);
+    nr = {};
+    nr.on = true;
+    LOGR("rb: rollback ring on");
+}
+void NetRingStop() {
+    if (!nr.on) return;
+    if (nr.holding) kernel::ReleaseOthers(), nr.holding = false;
+    RingStop();
+    nr = {};
+    LOGR("rb: rollback ring off");
+}
+bool NetRingOn() { return nr.on; }
+
+// frame's start: the frame before it closed into the ring; the other threads stay held until NetRelease. False: they
+// were not all at a wait (this frame cannot be rewound to)
+bool NetBoundary(X86Context& ctx, uint32_t frame) {
+    if (!nr.on) return false;
+    volatile int here = 0;
+    const std::array<uint64_t, 3> at{ctx.esp, kernel::R32(ctx.esp), reinterpret_cast<uintptr_t>(&here)};
+    std::vector<kernel::Held> h;
+    bool ok = kernel::HoldOthers(300, h);
+    // a thread caught at an odd wait (a file read, a sound lock) is let go on a moment until it waits where it did at
+    // the last boundary: a rewind needs every thread at the same wait then and now, so frames saved that way are the
+    // ones it can go back to
+    if (ok && !nr.held.empty()) {
+        auto same = [](const std::vector<kernel::Held>& a, const std::vector<kernel::Held>& b) {
+            bool s = a.size() == b.size();
+            for (size_t i = 0; s && i < a.size(); i++) s = a[i].id == b[i].id && a[i].esp == b[i].esp && a[i].ret == b[i].ret;
+            return s;
+        };
+        const auto& last = nr.held.rbegin()->second;
+        for (int tries = 0; tries < 8 && !same(Sorted(h), last); tries++) {
+            kernel::ReleaseOthers();
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            h.clear();
+            ok = kernel::HoldOthers(300, h);
+            if (!ok) break;
+        }
+        static int odd = 0;
+        if (ok && !same(Sorted(h), last) && odd++ < 20) {
+            auto s = Sorted(h);
+            std::string d;
+            for (size_t i = 0; i < std::max(s.size(), last.size()); i++) {
+                char b[96];
+                std::snprintf(b, sizeof b, " [%u %08X>%08X | %u %08X>%08X]", i < s.size() ? s[i].id : 0u,
+                              i < s.size() ? s[i].esp : 0u, i < s.size() ? s[i].ret : 0u, i < last.size() ? last[i].id : 0u,
+                              i < last.size() ? last[i].esp : 0u, i < last.size() ? last[i].ret : 0u);
+                d += b;
+            }
+            LOGR("rb: frame %u: a thread still waits elsewhere than at the last boundary:%s", frame, d.c_str());
+        }
+    }
+    nr.holding = ok;
+    // the sound and D3D layers still: the mixer writes packet results under its lock, the snapshot matches the log
+    std::scoped_lock layers(dsound::Lock(), d3d::Lock());
+    RingBoundary();
+    nr.regs.erase(nr.regs.lower_bound(frame), nr.regs.end());
+    nr.held.erase(nr.held.lower_bound(frame), nr.held.end());
+    nr.where.erase(nr.where.lower_bound(frame), nr.where.end());
+    nr.where[frame] = at;
+    while (nr.where.size() > kNetRing - 2) nr.where.erase(nr.where.begin());
+    nr.others.erase(nr.others.lower_bound(frame), nr.others.end());
+    while (nr.others.size() > kNetRing - 2) nr.others.erase(nr.others.begin());
+    nr.d3d.erase(nr.d3d.lower_bound(frame), nr.d3d.end());
+    while (nr.d3d.size() > kNetRing - 2) nr.d3d.erase(nr.d3d.begin());
+    nr.snd.erase(nr.snd.lower_bound(frame), nr.snd.end());
+    while (nr.snd.size() > kNetRing - 2) nr.snd.erase(nr.snd.begin());
+    nr.files.erase(nr.files.lower_bound(frame), nr.files.end());
+    while (nr.files.size() > kNetRing - 2) nr.files.erase(nr.files.begin());
+    nr.objs.erase(nr.objs.lower_bound(frame), nr.objs.end());
+    while (nr.objs.size() > kNetRing - 2) nr.objs.erase(nr.objs.begin());
+    if (ok) {
+        nr.d3d[frame] = d3d::SaveHostState();
+        nr.snd[frame] = dsound::SaveHostState();
+        nr.files[frame] = kernel::SaveFilePositions();
+        if (!std::getenv("FN2_RB_NOOBJ")) nr.objs[frame] = kernel::SaveObjectStates();
+        nr.regs[frame] = ctx, nr.held[frame] = Sorted(h);
+        auto& o = nr.others[frame];
+        for (auto& t : nr.held[frame]) o.push_back(*t.ctx);
+    }
+    while (nr.regs.size() > kNetRing - 2) nr.regs.erase(nr.regs.begin());
+    while (nr.held.size() > kNetRing - 2) nr.held.erase(nr.held.begin());
+    return ok;
+}
+void NetRelease() {
+    if (nr.holding) kernel::ReleaseOthers(), nr.holding = false;
+}
+// back from the start of frame `now` to the start of frame `to` (the others held): memory, registers. False: not
+// possible (too far, or the threads waited elsewhere then)
+bool NetRewind(X86Context& ctx, uint32_t now, uint32_t to) {
+    if (!nr.on || !nr.holding || to >= now) return false;
+    auto r = nr.regs.find(to);
+    auto h = nr.held.find(to);
+    auto hn = nr.held.find(now);
+    if (r == nr.regs.end() || h == nr.held.end() || hn == nr.held.end()) {
+        LOGR("rb: no rewind from frame %u to %u: not in the ring", now, to);
+        return false;
+    }
+    auto w = nr.where.find(to), wn = nr.where.find(now);
+    if (w == nr.where.end() || wn == nr.where.end() || w->second != wn->second) {
+        LOGR("rb: no rewind from frame %u to %u: not the same call (esp %08X>%08X host %llX, then esp %08X>%08X host %llX)",
+             now, to, w == nr.where.end() ? 0u : uint32_t(w->second[0]), w == nr.where.end() ? 0u : uint32_t(w->second[1]),
+             w == nr.where.end() ? 0ull : (unsigned long long)w->second[2], wn == nr.where.end() ? 0u : uint32_t(wn->second[0]),
+             wn == nr.where.end() ? 0u : uint32_t(wn->second[1]), wn == nr.where.end() ? 0ull : (unsigned long long)wn->second[2]);
+        return false;
+    }
+    const auto& a = h->second;
+    auto same_as = [&](const std::vector<kernel::Held>& b) {
+        bool same = a.size() == b.size();
+        for (size_t i = 0; same && i < a.size(); i++) same = a[i].id == b[i].id && a[i].esp == b[i].esp && a[i].ret == b[i].ret;
+        return same;
+    };
+    bool same = same_as(hn->second);
+    // a thread busy elsewhere for a moment (a file read, a sound to mix) is let go on until it waits where it did
+    // then; what it writes meanwhile is in this frame's log, undone with the rest
+    for (int tries = 0; !same && tries < 40; tries++) {
+        kernel::ReleaseOthers();
+        nr.holding = false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        std::vector<kernel::Held> again;
+        if (!kernel::HoldOthers(300, again)) continue;
+        nr.holding = true;
+        hn->second = Sorted(again);
+        same = same_as(hn->second);
+    }
+    if (!same || !nr.holding) {
+        LOGR("rb: no rewind from frame %u to %u: the other threads wait elsewhere", now, to);
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::scoped_lock layers(dsound::Lock(), d3d::Lock());
+    const size_t pages = RingRewind(now - to);
+    if (auto d = nr.d3d.find(to); d != nr.d3d.end()) d3d::RestoreHostState(*d->second);
+    if (auto d = nr.snd.find(to); d != nr.snd.end()) dsound::RestoreHostState(*d->second);
+    if (auto d = nr.files.find(to); d != nr.files.end()) kernel::RestoreFilePositions(d->second);
+    if (auto d = nr.objs.find(to); d != nr.objs.end()) kernel::RestoreObjectStates(d->second);
+    // the held threads' registers as they were then: a thread at the same wait may be at another turn of its loop
+    if (auto o = nr.others.find(to); o != nr.others.end() && o->second.size() == hn->second.size())
+        for (size_t i = 0; i < o->second.size(); i++) {
+            X86Context* c = hn->second[i].ctx;
+            void* host = c->host;
+            const uint32_t th = c->thread_handle;
+            *c = o->second[i];
+            c->host = host, c->thread_handle = th;
+        }
+    void* host = ctx.host;
+    const uint32_t th = ctx.thread_handle;
+    ctx = r->second;
+    ctx.host = host, ctx.thread_handle = th;
+    nr.regs.erase(nr.regs.upper_bound(to), nr.regs.end());
+    nr.held.erase(nr.held.upper_bound(to), nr.held.end());
+    nr.where.erase(nr.where.upper_bound(to), nr.where.end());
+    nr.others.erase(nr.others.upper_bound(to), nr.others.end());
+    nr.d3d.erase(nr.d3d.upper_bound(to), nr.d3d.end());
+    nr.snd.erase(nr.snd.upper_bound(to), nr.snd.end());
+    nr.files.erase(nr.files.upper_bound(to), nr.files.end());
+    nr.objs.erase(nr.objs.upper_bound(to), nr.objs.end());
+    {
+        auto sk = RingSkipped();
+        std::sort(sk.begin(), sk.end());
+        sk.erase(std::unique(sk.begin(), sk.end()), sk.end());
+        std::string l;
+        char t[16];
+        for (size_t i = 0; i < sk.size() && i < 24; i++) std::snprintf(t, sizeof t, " %X", sk[i]), l += t;
+        if (!sk.empty()) LOGR("rb: rewind left %zu host pages alone:%s", sk.size(), l.c_str());
+    }
+    static int said = 0;
+    if (said++ < 40 || said % 100 == 0)
+        LOGR("rb: rewound from frame %u to %u: %zu pages in %.2f ms", now, to, pages,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return true;
+}
+}  // namespace fn2::rb
+
+// FN2_RB_TASKS=1: the task runner 0x14C730's tasks (this = ecx, run through [vtable + 0x10]), each one's function
+// logged once with how often it runs, in a fight
+X86_EXTERN_FUNC(__imp__sub_0014C730);
+X86_FUNC(sub_0014C730) {
+    static const bool on = std::getenv("FN2_RB_TASKS") != nullptr;
+    if (on && kernel::R32(0x37DE1C) != 0) {
+        static std::map<uint32_t, uint32_t> seen;
+        static uint32_t calls = 0;
+        const uint32_t task = ctx.ecx;
+        const uint32_t fn = kernel::R32(kernel::R32(task) + 0x10);
+        seen[fn]++;
+        if (++calls == 3000) {
+            for (auto& [f, n] : seen) LOGR("rbtask: task fn %08X: %u runs (task word +0C now %08X)", f, n, kernel::R32(task + 0xC));
+        }
+    }
+    __imp__sub_0014C730(ctx, base);
+}
+
+// 0x14C460: the streaming system's error callback (registered by 0x14C5F0 through 0x22D350): the game's "can't read
+// the disc" screen after the frame's draw. Logged with the guest return addresses on the stack, to see what failed
+X86_EXTERN_FUNC(__imp__sub_0014C460);
+X86_FUNC(sub_0014C460) {
+    std::string s;
+    char b[16];
+    for (uint32_t at = ctx.esp; at < ctx.esp + 0x200 && (at & 0xFFFF) != 0; at += 4) {  // not past the stack's top
+        const uint32_t v = kernel::R32(at);
+        if (v >= 0x11000 && v < 0x2C4000 && *(const uint8_t*)kernel::HostPtr(v - 5) == 0xE8) {
+            std::snprintf(b, sizeof b, " %X", v);
+            s += b;
+        }
+    }
+    LOGR("rb: the streaming system reports an error (0x14C460) on guest thread %X: args %08X %08X %08X; stack%s",
+         kernel::Current() ? kernel::Current()->id : 0u, kernel::R32(ctx.esp + 4), kernel::R32(ctx.esp + 8),
+         kernel::R32(ctx.esp + 12), s.c_str());
+    __imp__sub_0014C460(ctx, base);
+}

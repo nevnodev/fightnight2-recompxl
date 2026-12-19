@@ -193,6 +193,27 @@ struct State {
     uint32_t noise_words = 0;
 } g;
 
+// FN2_NET_ROLLBACK=1 (both sides): in a fight, no input delay to speak of: each frame runs on a guess of the other
+// side's controller (its last one known) when theirs has not come yet; when it comes and differs, the game goes back
+// to that frame (rollback.cpp's ring of undo logs) and runs the frames since again, not drawn, with the real one
+struct Rollback {
+    std::map<uint32_t, In> guess;  // frame -> the other side's controller we guessed for it (this fight)
+    uint32_t replay_to = 0;        // replaying, not drawn, up to this frame (the one we were at)
+    uint32_t ring_from = 0;        // the first frame the ring can go back to
+    uint32_t rollbacks = 0, replayed = 0, stalls = 0;
+    uint32_t epoch = 0;            // the ring's epoch: frames count from 0 again in a new one
+    uint8_t scene_flag = 0;        // 0x37C903 as it was before a replay (set while it runs: no scene is drawn)
+} rb;
+constexpr uint32_t kRbMax = 12;  // frames run on guesses at most; past that we wait, as lockstep does
+bool RbOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("FN2_NET_ROLLBACK");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+bool SameIn(const In& a, const In& b) { return std::memcmp(&a, &b, sizeof(In)) == 0; }
+
 thread_local bool t_in_frame = false;   // inside the game's pad update: the pads read are this frame's
 thread_local bool t_capturing = false;  // reading our own controller
 
@@ -743,6 +764,7 @@ void Step(int poller) {
                 p90 = v[v.size() * 9 / 10];
             }
             if (!std::getenv("FN2_NET_DELAY") && p90 >= 0) d = std::clamp(int(std::ceil((p90 / 2 + 30) / 20.0)) + 1, 2, 15);
+            if (RbOn() && g.fight) d = std::getenv("FN2_NET_RB_DELAY") ? std::clamp(std::atoi(std::getenv("FN2_NET_RB_DELAY")), 1, 8) : 1;
             g.delay = d;
             g.my_epoch_delay = uint32_t(d);
             LOGR("net: epoch %u: round trip %.0f ms (90th percentile of %zu), input delay %d frames", g.epoch, p90,
@@ -786,13 +808,29 @@ void Step(int poller) {
     }
     const uint32_t hash = StateHash();
     // an epoch's first frames still hold the frame before it, which differs: compared from the frame after the delay
-    if (g.frame > uint32_t(g.delay) + 1) g.my_hash[Key(g.epoch, g.frame)] = hash;
+    const bool guessed = RbOn() && !rb.guess.empty() && rb.guess.begin()->first < g.frame;  // state built on a guess
+    if (g.frame > uint32_t(g.delay) + 1 && !guessed) g.my_hash[Key(g.epoch, g.frame)] = hash;
+    const bool replaying = rb.replay_to && g.frame < rb.replay_to;
+    if (rb.replay_to && g.frame >= rb.replay_to) {
+        rb.replay_to = 0;
+        *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 0;  // drawn again from here
+        *static_cast<uint8_t*>(kernel::HostPtr(0x37C903)) = rb.scene_flag;
+    }
+    // a replayed frame draws nothing: the draw task 0x10C4B0 skips the scene while 0x37C903 is set, and its tail
+    // 0x10C390 the rest when 0x37C901 is (and clears it)
+    static const bool no_scene = std::getenv("FN2_NET_RB_NOSCENE") != nullptr;
+    if (replaying) {
+        *static_cast<uint8_t*>(kernel::HostPtr(0x37C901)) = 1;
+        if (no_scene) *static_cast<uint8_t*>(kernel::HostPtr(0x37C903)) = 1;
+    }
     if (g.frame == 1)
         for (uint32_t f = 1; f <= uint32_t(g.delay); f++) g.mine[f] = In{};
+    In in;
+    if (!replaying) {
     t_capturing = true;
     const input::Pad local = input::Poll(0);
     t_capturing = false;
-    In in = FromPad(local);
+    in = FromPad(local);
     // a LAN session starts with the popup's press often still held: our controller counts once it has been let go
     if (g.lan_hold) {
         const bool rest = !in.buttons && std::all_of(in.analog, in.analog + 8, [](uint8_t a) { return a < 32; });
@@ -800,18 +838,40 @@ void Step(int poller) {
         else in = In{};
     }
     g.mine[g.frame + g.delay] = in;
+    }
     const auto start = std::chrono::steady_clock::now();
     auto last_send = start - std::chrono::seconds(1);
     auto last_note = start;
     In theirs;
+    const bool guessing = RbOn() && g.fight && rb.ring_from && g.frame > uint32_t(g.delay);
     for (;;) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - last_send >= std::chrono::milliseconds(4)) {
-            Send(hash);
+        if (now - last_send >= std::chrono::milliseconds(4) && !replaying) {
+            Send(guessed ? 0 : hash);  // a state built on a guess is not compared
             last_send = now;
         }
         Receive();
-        if (TheirInput(theirs)) break;
+        if (TheirInput(theirs)) {
+            if (guessing) rb.guess.erase(g.frame);
+            break;
+        }
+        // rollback: on a guess, unless too many frames already are. Guesses their real controller has come for
+        // meanwhile no longer count: the right ones dropped; a wrong one is gone back to at the next frame anyway
+        bool wrong = false;
+        while (guessing && !rb.guess.empty() && !wrong) {
+            auto real = g.theirs.find(Key(g.epoch, rb.guess.begin()->first));
+            if (real == g.theirs.end()) break;
+            if (SameIn(real->second, rb.guess.begin()->second)) rb.guess.erase(rb.guess.begin());
+            else wrong = true;
+        }
+        if (guessing && (rb.guess.empty() || wrong || g.frame - rb.guess.begin()->first < kRbMax)) {
+            auto it = g.theirs.lower_bound(Key(g.epoch, 0));
+            auto last = g.theirs.lower_bound(Key(g.epoch, g.frame));
+            theirs = it == last ? In{} : std::prev(last)->second;  // their newest known before this frame
+            rb.guess[g.frame] = theirs;
+            break;
+        }
+        if (guessing && now == start) rb.stalls++;
         if (LanSilent()) return;
         if (now - last_note >= std::chrono::seconds(5)) {
             LOGR("net: epoch %u frame %u waits for the other side (they are at epoch %u frame %u)", g.epoch, g.frame,
@@ -820,7 +880,12 @@ void Step(int poller) {
         }
         Sleep(1);
     }
-    g.waited_ms += std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    g.waited_ms += waited;
+    if (RbOn() && g.fight && waited > 100)
+        LOGR("net: rollback: frame %u waited %lld ms for the other side (their newest %u, %zu guesses from %u, replaying %d)",
+             g.frame, (long long)waited, g.their_newest, rb.guess.size(), rb.guess.empty() ? 0u : rb.guess.begin()->first,
+             int(replaying));
     CheckHashes();
     g.cur[g.side] = g.mine[g.frame];
     g.cur[1 - g.side] = theirs;
@@ -1757,6 +1822,78 @@ uint32_t Agree(uint32_t mine, const char* what) {
 }
 
 void StartWatch();
+}  // namespace fn2::net
+namespace fn2 { void AllStacks(const char* why); }  // watchdog.cpp
+namespace fn2::rb {  // rollback.cpp
+void NetRingStart();
+void NetRingStop();
+bool NetRingOn();
+bool NetBoundary(X86Context& ctx, uint32_t frame);
+void NetRelease();
+bool NetRewind(X86Context& ctx, uint32_t now, uint32_t to);
+}  // namespace fn2::rb
+namespace fn2::net {
+// FN2_NET_ROLLBACK: at each fight pad update, before the frame is stepped. The frame about to run is recorded in the
+// ring; if the other side's controller has come for a frame we ran on a guess and differs, back to that frame
+void RollbackPoint(X86Context& ctx) {
+    if (!RbOn()) return;
+    const bool fight = g.fight && kernel::R32(0x37DE1C) != 0 && (!rb.epoch || rb.epoch == g.epoch);
+    if (!fight) {
+        if (fn2::rb::NetRingOn()) {
+            LOGR("net: rollback: the fight's end at epoch %u frame %u: %u rollbacks, %u frames replayed, %u waits",
+                 g.epoch, g.frame, rb.rollbacks, rb.replayed, rb.stalls);
+            fn2::rb::NetRingStop();
+        }
+        rb = {};
+        return;
+    }
+    const uint32_t now = g.frame + 1;  // the frame Step is about to run
+    // the fight's first frames still load and set up (the renderer's own objects among them): rollback from later
+    static const uint32_t from = std::getenv("FN2_NET_RB_FROM") ? std::strtoul(std::getenv("FN2_NET_RB_FROM"), nullptr, 10) : 300;
+    if (now < from) return;
+    if (!fn2::rb::NetRingOn()) {
+        fn2::rb::NetRingStart();
+        rb = {};
+        rb.ring_from = now;
+        rb.epoch = g.epoch;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const bool ok = fn2::rb::NetBoundary(ctx, now);
+    const double hold_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (hold_ms > 50) LOGR("net: rollback: frame %u: holding the other threads took %.0f ms", now, hold_ms);
+    if (!ok) {
+        LOGR("net: rollback: frame %u: the other threads were not all at a wait", now);
+        static int told = 0;
+        if (told++ < 3) fn2::AllStacks("not at a wait");
+    }
+    // the guesses the real controller has come for: the right ones dropped, the first wrong one is where we go back to
+    Receive();
+    uint32_t back = 0;
+    for (auto it = rb.guess.begin(); it != rb.guess.end();) {
+        auto real = g.theirs.find(Key(g.epoch, it->first));
+        if (real == g.theirs.end()) break;  // in order: the later ones have not come either
+        if (!SameIn(real->second, it->second)) {
+            back = it->first;
+            break;
+        }
+        it = rb.guess.erase(it);
+    }
+    if (back && !rb.replay_to && back >= rb.ring_from && fn2::rb::NetRewind(ctx, now, back)) {
+        rb.rollbacks++;
+        rb.replayed += now - back;
+        rb.replay_to = now;
+        rb.scene_flag = *static_cast<const uint8_t*>(kernel::HostPtr(0x37C903));
+        rb.guess.erase(rb.guess.lower_bound(back), rb.guess.end());
+        g.my_hash.erase(g.my_hash.lower_bound(Key(g.epoch, back)), g.my_hash.lower_bound(Key(g.epoch + 1, 0)));
+        g.frame = back - 1;
+    } else if (back && !rb.replay_to) {
+        LOGR("net: rollback: frame %u ran on a wrong guess and cannot be gone back to (now %u): the sides will part",
+             back, now);
+        rb.guess.erase(rb.guess.begin(), rb.guess.upper_bound(back));
+    }
+    fn2::rb::NetRelease();
+}
+
 void FrameStart(int poller) {
     StartWatch();
     static uint32_t calls[3];
@@ -1766,6 +1903,9 @@ void FrameStart(int poller) {
     Step(poller);
 }
 void FrameEnd() { t_in_frame = false; }
+void NetRollbackPoint(X86Context& ctx) {
+    if (g.on) RollbackPoint(ctx);
+}
 }  // namespace fn2::net
 
 namespace {
@@ -1797,6 +1937,7 @@ X86_FUNC(sub_000935A0) {
         fn2::LanRulesTick(ctx);
         return __imp__sub_000935A0(ctx, base);
     }
+    fn2::net::NetRollbackPoint(ctx);
     fn2::net::FrameStart(1);
     fn2::net::LanEnter(ctx);
     __imp__sub_000935A0(ctx, base);
@@ -1807,6 +1948,7 @@ X86_EXTERN_FUNC(__imp__sub_00231940);
 X86_FUNC(sub_00231940) {
     fn2::rb::FightFrame(ctx, 2);
     if (!fn2::net::On()) return __imp__sub_00231940(ctx, base);
+    fn2::net::NetRollbackPoint(ctx);
     fn2::net::FrameStart(2);
     __imp__sub_00231940(ctx, base);
     fn2::net::FrameEnd();
@@ -2052,4 +2194,22 @@ X86_FUNC(sub_00109FD0) {
     kernel::W32(0x351FB4, fn2::net::PickSeed());
     __imp__sub_00109FD0(ctx, base);
     kernel::W32(0x351FB4, saved);
+}
+
+// 0x1102C0 draws the scene from the fight's presentation logic (0x13B810, at some moments of a fight) rather than from
+// the draw task: in a rollback's replay, where nothing is drawn, it is left out too (a rewound frame's drawing state
+// and the renderer's own no longer agree there, and a target set then freed a surface twice)
+namespace fn2::net {
+bool RbReplaying() { return RbOn() && rb.replay_to != 0 && g.frame < rb.replay_to; }
+}
+X86_EXTERN_FUNC(__imp__sub_001102C0);
+X86_FUNC(sub_001102C0) {
+    static const bool skip = std::getenv("FN2_NET_RB_SKIPDRAW") != nullptr;
+    if (skip && fn2::net::On() && fn2::net::RbReplaying()) {
+        static int said = 0;
+        if (said++ < 20) LOGR("net: rollback: the presentation's scene draw (0x1102C0) left out of a replayed frame");
+        ctx.esp += 4;  // ret (cdecl: the caller pops its argument)
+        return;
+    }
+    __imp__sub_001102C0(ctx, base);
 }
