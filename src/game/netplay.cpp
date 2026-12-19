@@ -1399,6 +1399,12 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
 }
 
 // HOST's fields: the nonce, the build, our local address; protocol 3 adds the rules (the join list says them)
+// HOST's and JOIN's flag 2: this game can rewind, so the server may pair it for rollback (the Mac cannot yet)
+#ifdef _WIN32
+constexpr uint8_t kCanRollback = 2;
+#else
+constexpr uint8_t kCanRollback = 0;
+#endif
 std::vector<uint8_t> HostBody() {
     std::vector<uint8_t> b;
     Put32(b, online.nonce), Put32(b, kLanVersion), PutLocal(b);
@@ -1406,7 +1412,7 @@ std::vector<uint8_t> HostBody() {
         const size_t n = std::min<size_t>(online.rules.size(), 120);
         b.push_back(uint8_t(n));
         b.insert(b.end(), online.rules.begin(), online.rules.begin() + n);
-        b.push_back(online.priv ? 1 : 0);  // flags (a server before private fights ignores the byte)
+        b.push_back((online.priv ? 1 : 0) | kCanRollback);  // flags (a server before private fights ignores the byte)
     }
     return b;
 }
@@ -1455,6 +1461,7 @@ bool OnlineTick(std::chrono::steady_clock::time_point now) {
             Put32(b, online.nonce), Put32(b, kLanVersion);
             for (int k = 0; k < 4; k++) b.push_back(uint8_t(k < int(online.code.size()) ? online.code[k] : ' '));
             PutLocal(b);
+            if (sealing.ready) b.push_back(kCanRollback);  // flags: 2 this game can rewind (a rollback session)
             ServerSend(5, b);
         }
         break;

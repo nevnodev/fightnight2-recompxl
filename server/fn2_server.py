@@ -46,13 +46,15 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   EMAIL_R ends with a byte: 1 the account has a password. INFO3_R's flags: 1 accounts, 2 emails, 4 passwords,
   8 passwords required, 16 nicknames only (no accounts), 32 no new accounts from the game.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
-                    then an optional flags byte: 1 private (never in LIST; joined by its code)
+                    then an optional flags byte: 1 private (never in LIST; joined by its code), 2 the game can rewind
   0x24 PAGE        page id, input, build u32, package (the launcher's SHA-256, or empty), row kinds known u32
                                                                            -> 0x25 PAGE_R status, a server page (fn2_pages.py)
   INFO3_R flag 64: the server has pages (the game adds MORE to its menu and asks "@start" after signing in).
   INFO3_R flag 128: fights on this server use rollback netcode (the owner's setting; the sealed PEER then ends with a
   flags byte after the nickname, 1 rollback, fixed for the session when it pairs, so both sides agree).
-  5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
+  5    JOIN         build u32, code (4), local ip (4), local port u16, then an optional flags byte (2 the game can
+                    rewind: a session uses rollback only when the server's setting is on and both games can)
+                                                                           -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
   8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
                                                                                          6 not signed in)
@@ -220,6 +222,7 @@ class Lobby:
         self.gkey = gkey  # protocol 3: the host's game key (its answers are sealed)
         self.rules = ""   # protocol 3: the host's rules, said in the join list
         self.private = False  # left out of the join list: joined by its code only
+        self.can_rollback = False  # the host's game can rewind
         self.seen = time.monotonic()
         self.session = None
 
@@ -361,11 +364,12 @@ class Server(asyncio.DatagramProtocol):
 
     def on_host(self, body, addr, gkey=None):
         nonce, build, lip, lport = struct.unpack_from("<II4sH", body)
-        rules, private = "", False
+        rules, private, can = "", False, False
         if gkey and len(body) > 14:
             rules, at = get_str(body, 14)
             rules = rules[:120]
             private = len(body) > at and bool(body[at] & 1)  # a flags byte after the rules (older games send none)
+            can = len(body) > at and bool(body[at] & 2)
         lobby = self.by_host.get(addr)
         if lobby and lobby.nonce == nonce:
             lobby.seen = time.monotonic()
@@ -383,7 +387,7 @@ class Server(asyncio.DatagramProtocol):
             while code in self.lobbies:
                 code = "".join(secrets.choice(CODE_LETTERS) for _ in range(4))
             lobby = Lobby(code, addr, nonce, build, (lip, lport), gkey)
-            lobby.rules, lobby.private = rules, private
+            lobby.rules, lobby.private, lobby.can_rollback = rules, private, can
             self.lobbies[code] = lobby
             self.by_host[addr] = lobby
             logging.info("%s %s hosted by %s %s:%d", "private lobby" if private else "lobby", code,
@@ -404,8 +408,9 @@ class Server(asyncio.DatagramProtocol):
         if len(self.sessions) >= MAX_SESSIONS:
             return self.error(nonce, E_FULL, addr, gkey)
         sid = secrets.randbits(32) | 1
+        join_can = len(body) > 18 and bool(body[18] & 2)  # JOIN's flags byte (older games send none)
         s = Session(sid, lobby.addr, addr, lobby.local, (lip, lport), lobby.nonce, nonce, (lobby.gkey, gkey),
-                    self.rollback)
+                    self.rollback and lobby.can_rollback and join_can)
         self.sessions[sid] = s
         self.by_addr[lobby.addr] = (s, 0)
         self.by_addr[addr] = (s, 1)

@@ -376,11 +376,16 @@ def main():
         assert not Game().info()[1] & 128  # rollback: off until the owner turns it on
         st = g5.ask(0x1D, s8("") + s8("") + bytes([2]), 0x13)
         assert st[5] == acc.OK and Game().info()[1] & 128, st
-        st = g5.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 7]), 3658) + s8("RB"), 4)  # a fight now: rollback
-        st = g4.ask(5, struct.pack("<I4s4sH", 2, st[5:9], bytes([192, 168, 1, 8]), 3658), 6)
-        assert st[23 + st[22]] == 1, st
+        st = g5.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 7]), 3658) + s8("RB") + bytes([2]), 4)
+        st = g4.ask(5, struct.pack("<I4s4sH", 2, st[5:9], bytes([192, 168, 1, 8]), 3658) + bytes([2]), 6)
+        assert st[23 + st[22]] == 1, st  # both can rewind: rollback
         st = g5.recv(6)
         assert st[23 + st[22]] == 1, st
+        st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 9]), 3658) + s8("RB2") + bytes([2]), 4)
+        st = g3.ask(5, struct.pack("<I4s4sH", 2, st[5:9], bytes([192, 168, 1, 10]), 3658), 6)
+        assert st[23 + st[22]] == 0, st  # a joiner that cannot rewind (the Mac): lockstep for both
+        st = g.recv(6)
+        assert st[23 + st[22]] == 0, st
         st = g4.ask(0x1D, s8("") + s8("") + bytes([1]), 0x13)  # a player cannot
         assert st[5] == acc.NOT_ALLOWED and Game().info()[1] & 128, st
         st = g5.ask(0x1D, s8("") + s8("") + bytes([1]), 0x13)
