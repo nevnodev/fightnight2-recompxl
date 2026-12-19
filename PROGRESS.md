@@ -22,6 +22,16 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Classic loading screens (classic_loading: off, 10, 20 or 30 s)
+- src/game/classic_loading.cpp: the loading screen's Apt_LoadGame (0xB90C0) sets the front end's state [0x364A38] to 2;
+  the front end's frame (0xCC3DB) then starts the load with 0xCC050. While the hold lasts that returns at once, so
+  the screen stays up and its loop plays. ClassicLoadingOverride(seconds) is there for a server's sessions (not wired
+  to the online menus yet); FN2_CLASSIC_LOADING=<s> for tests.
+- Checked: FN2_CLASSIC_LOADING=15, Play Now: the HOPKINS VS WRIGHT loading screen stayed up, the recorded mix matches
+  the custom still tippin.load1 loop (0.98-1.00) through the hold, then the fight loaded and played.
+- Custom tracks now decode with dr_mp3/dr_flac/dr_wav (src/third_party) on every platform, and the work sits on
+  online-menus (branch custom-tracks-online).
+
 ### 2026-12-19 - Custom tracks: the player's own songs in menus, loading screens and ring entrances
 - src/game/custom_tracks.cpp: songs in a "custom tracks" folder beside the exe (Song.mp3, Song.load1/.load2.mp3,
   optional Song.entrance.mp3; .flac and .wav too) take the places of the game's nine (Fabolous, JaeP, YungWun, ...

@@ -34,6 +34,8 @@ bool smooth_menus = false;                               // the setting: in-betw
 bool skip_intro = false;                                 // the setting (src/game/movies.cpp)
 extern bool hide_hud;                                    // src/game/hud.cpp
 extern bool unlock_all;                                  // src/game/unlock.cpp
+extern uint32_t classic_loading;                        // classic_loading.cpp
+extern const char* const kClassicLoadingChoices[];
 extern uint32_t mouse_punch;                             // punch_input.cpp
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
@@ -169,6 +171,10 @@ const app::GameInfo app::kGame = {
         {"smooth_menus", &fn2::smooth_menus, nullptr, "Smooth motion in the menus",
          "A trial: the in-between frames of Smooth motion in the menus too (the boxers and camera behind them, sliding "
          "panels). Needs Smooth motion on. Off, the menus are shown as the game draws them."},
+        {"classic_loading", nullptr, &fn2::classic_loading, "Classic loading screens",
+         "The loading screen before a fight stays up for a while, as the Xbox's disc took, so its music is heard (the "
+         "song's loading loop, or a custom track's .load1 and .load2). Off, the fight starts as soon as the PC has "
+         "loaded it, in about a second.", fn2::kClassicLoadingChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
