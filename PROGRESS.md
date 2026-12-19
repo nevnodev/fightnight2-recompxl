@@ -22,6 +22,38 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Rollback netcode: whole-memory rewind fails on the sound and streaming threads (3 attempts, stopped)
+- Goal (NevEd): rollback netcode in place of lockstep's input delay. Plan: rewind the game's memory to an old frame,
+  run the frames again with the corrected inputs, render and sound held off.
+- Survey (src/game/rollback.cpp, FN2_RB_SURVEY=1, a Play Now fight): a copy of every guest page (17,077 pages, 67 MB)
+  takes 18 ms; one fight frame changes 200-240 pages (about 1 MB); in 60 ms with the game thread waiting, other
+  threads change about 60 pages, 45 of them also written by the frame (game globals 0x2C0000, 0x35C000, 0x39D000,
+  0x3A1000 and the 0x82E..-0x83B.. heap, sound and streaming). The fight's pad update (0x935A0 in this build) runs at
+  the same host stack pointer and guest esp every frame, so a rewind can continue from the hook with memory and
+  registers put back.
+- Test (FN2_RB_TEST=1): the clock counts frames (two ticks each, as in a net game); at frame F every page is saved
+  with the registers, 8 frames run with a hash of every page kept, then the state is put back and frames F+1..F+8
+  run again and are compared. Putting back takes 8 ms. Three ways, all failed:
+  1. every changed page except the pages other threads were seen writing: 29 pages differ from F+1 on, then the
+     game thread loops forever in the sound engine's timed calls (0x234010 > 0x2363AE > 0x22F110);
+  2. word by word, leaving out the words other threads were seen writing (41,000 words, 3 probes): the game thread
+     waits forever on a critical section in the sound engine (0x2352F3 > 0x24A61D): its lock words were put back
+     while the host kept the waiters;
+  3. as 2, and every lock and event left alone (found by the dispatcher header's wait list pointing at itself;
+     32 of them): all 8 frames replay, but 27 pages differ at F+1 and 77 at F+8, and the streaming threads (guest
+     threads 24 and 2C, as in the 2026-12-12 resync) crash on an access violation.
+- Why: the sound engine and the streaming threads share queues and heaps with the game thread; a rewind puts back
+  the game thread's side of them while the other threads keep theirs. The same wall as the 2026-12-12 resync.
+- Per the three-attempt rule this stops here. Ideas for later: keep the sound and streaming code outside the rewind
+  (their heap blocks found from their allocation calls, never put back, and their calls dropped while frames are run
+  again), or save and restore only the fight's own objects (the two boxers, the match object 0x37FFD0, the random
+  streams), which needs the fight's object graph mapped.
+- Also: a boot watchdog (src/game/watchdog.cpp): no frame 6 s after the start logs every thread's stack. It found
+  why my test copy stopped at boot tonight: the test script had built with the other Visual Studio (Insiders),
+  which reconfigured the build as Debug; SDL's debug assertion on SDL_PumpEvents off the main thread then waited on
+  a hidden message box. Rebuilt as Release with the Professional tools.
+- Next: the host rules screen (A or Enter must not leave it), private fights, the live server, smooth 60.
+
 ### 2026-12-19 - The online menus type on the game's own on-screen keyboard (branch online-menus)
 - Why: NevEd wants every place you type to work like the game's typing screens (the d-pad over the keys, A to
   press one), not our up/down letter cycling.

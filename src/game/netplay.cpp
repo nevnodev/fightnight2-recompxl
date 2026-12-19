@@ -1784,9 +1784,11 @@ X86_FUNC(sub_000CD910) {
     std::memcpy(kernel::HostPtr(kPads), saved, kSize);
 }
 
+namespace fn2::rb { void FightFrame(X86Context& ctx, int poller); bool FrameClock(); }  // rollback.cpp (research)
 X86_EXTERN_FUNC(__imp__sub_000935A0);
 X86_FUNC(sub_000935A0) {
     if (t_side_poll) return __imp__sub_000935A0(ctx, base);
+    fn2::rb::FightFrame(ctx, 1);
     if (!fn2::net::On()) {
         fn2::net::LanPoll();
         fn2::LanRulesTick(ctx);
@@ -1800,6 +1802,7 @@ X86_FUNC(sub_000935A0) {
 
 X86_EXTERN_FUNC(__imp__sub_00231940);
 X86_FUNC(sub_00231940) {
+    fn2::rb::FightFrame(ctx, 2);
     if (!fn2::net::On()) return __imp__sub_00231940(ctx, base);
     fn2::net::FrameStart(2);
     __imp__sub_00231940(ctx, base);
@@ -1869,7 +1872,7 @@ X86_FUNC(sub_002346C0) {
     bool said = false;
     kernel::CallGuest(ctx, 0x234C50, {0x39D2AC});
     while (kernel::R32(0x39D2BC)) {
-        if (!fn2::net::On()) {
+        if (!fn2::net::On() && !fn2::rb::FrameClock()) {
             kernel::W32(0x39D270, kernel::R32(0x39D270) + 1);
             kernel::W32(0x39D274, kernel::R32(0x39D274) + 1);
             for (uint32_t at = 0x39D24C; at < 0x39D26C; at += 4)

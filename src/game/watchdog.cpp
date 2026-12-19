@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <dbghelp.h>
+#include <tlhelp32.h>
 
 #include "app/app.h"
 #include "core/log.h"
@@ -160,6 +161,33 @@ void Watch() {
     }
 }
 
+// a boot that never reaches its first frame: 6 s after the start with nothing shown, every thread's stack once
+void BootWatch() {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(6));
+        if (g_frames.load()) return;
+        SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+        SymInitialize(GetCurrentProcess(), nullptr, TRUE);
+        ReadExports();
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        THREADENTRY32 te{};
+        te.dwSize = sizeof te;
+        const DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+            HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
+            if (!t) continue;
+            DWORD64 frames[kDepth];
+            const int n = Capture(t, frames);
+            CloseHandle(t);
+            std::string stack;
+            for (int i = 0; i < n; i++) stack += (i ? " < " : "") + Name(frames[i]);
+            LOGR("fn2: no frame 6 s after the start: thread %lx: %s", te.th32ThreadID, stack.c_str());
+        }
+        CloseHandle(snap);
+    }).detach();
+}
+
 void Frame() {
     std::call_once(g_started, [] {
         if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_game,
@@ -173,6 +201,7 @@ void Frame() {
     g_frames.fetch_add(1, std::memory_order_relaxed);
 }
 }  // namespace
+void StartBootWatch() { BootWatch(); }
 }  // namespace fn2
 
 X86_EXTERN_FUNC(__imp__sub_00218960);

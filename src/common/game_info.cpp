@@ -17,6 +17,9 @@ void TestPad(int port, input::Pad& pad);                 // test_pad.cpp: FN2_PA
 bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
 extern bool modern_buttons;                              // buttons.cpp
 bool InFight();                                          // src/game/ultrawide.cpp
+#ifdef _WIN32
+void StartBootWatch();  // src/game/watchdog.cpp: logs every thread when no frame comes at boot
+#endif
 void HoverDraw();  // src/game/menu_hover.cpp: the menus' pointer
 void MenuLayerDraw();   // src/game/menu_layer.cpp: our own menus
 void MenuLayerFonts();  // src/game/menu_layer.cpp: their font, from the disc
@@ -119,6 +122,9 @@ void Init() {
         modern_buttons = *e == '1';
         LOGR("fn2: FN2_MODERN_BUTTONS=%c", *e);
     }
+#ifdef _WIN32
+    StartBootWatch();
+#endif
     access::Init();  // the built-in screen reader (src/game/access.cpp)
 }
 }  // namespace
