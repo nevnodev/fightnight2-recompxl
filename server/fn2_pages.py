@@ -81,6 +81,11 @@ class Pages:
         p = self._feed.get("package") if isinstance(self._feed, dict) else None
         return p.get("sha256", "") if isinstance(p, dict) else ""
 
+    def has_more(self):
+        """the MORE menu has rows of the owner's own (pages.json's "")"""
+        page = self.static().get("")
+        return isinstance(page, dict) and bool(page.get("rows"))
+
     def outdated(self, stamp):
         newest = self.newest_package()
         return bool(stamp and newest and stamp.strip().lower() != newest.lower())

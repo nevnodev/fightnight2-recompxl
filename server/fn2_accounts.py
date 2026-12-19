@@ -399,11 +399,20 @@ class Accounts:
         aid, nick, role, banned = row[:4]
         if banned:
             return BANNED, b"", "", 0
+        code = "".join(c for c in otp if c.isdigit())
+        if not password and code:  # the code checked alone, before the game asks for the password (nothing changes)
+            otp_hash, until, tries = self.db.execute("SELECT otp_hash, otp_until, otp_tries FROM accounts WHERE id=?",
+                                                     (aid,)).fetchone()
+            if not otp_hash or (until or 0) < now or (tries or 0) >= OTP_TRIES:
+                return BAD_CODE, b"", "", 0
+            if not hmac.compare_digest(otp_hash, self.hash(b"otp", code.encode())):
+                self.db.execute("UPDATE accounts SET otp_tries=otp_tries+1 WHERE id=?", (aid,))
+                return BAD_CODE, b"", "", 0
+            return OK, b"", nick, role
         if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
             return PASSWORD_WEAK, b"", "", 0
         otp_hash, until, tries, pw = self.db.execute("SELECT otp_hash, otp_until, otp_tries, pw_hash FROM accounts "
                                                      "WHERE id=?", (aid,)).fetchone()
-        code = "".join(c for c in otp if c.isdigit())
         if code:
             if not otp_hash or (until or 0) < now or (tries or 0) >= OTP_TRIES:
                 return BAD_CODE, b"", "", 0

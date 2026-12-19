@@ -1,0 +1,299 @@
+// A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
+// 2), signing in to it downloads its songs (http://server:port/tracks/index.txt, a line a song: number, size,
+// modified, file name; then tracks/<number>) into "server tracks/<address>" beside the exe, and names that folder in
+// "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first at the next start, then the
+// player's own, and the game's own songs keep the places left. A server with its tracks off, signed in to, clears
+// active.txt if it named that server's folder. Only songs that changed are downloaded again; songs the server no
+// longer has are deleted from the folder.
+#include <atomic>
+#include <cctype>
+#include <cstdlib>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using Sock = SOCKET;
+static void CloseSock(Sock s) { closesocket(s); }
+static bool BadSock(Sock s) { return s == INVALID_SOCKET; }
+#else
+#include <netdb.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+using Sock = int;
+static void CloseSock(Sock s) { close(s); }
+static bool BadSock(Sock s) { return s < 0; }
+#endif
+
+#include "app/app.h"
+#include "core/log.h"
+
+namespace fn2 {
+namespace fs = std::filesystem;
+namespace {
+
+std::atomic<bool> g_busy{false};
+std::mutex g_note_lock;
+std::string g_note;  // what to tell the player when it is done (ServerTracksNote)
+
+// a UTF-8 name as a path
+fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+fs::path Root() { return app::ExeDir() / "server tracks"; }
+
+std::string FolderName(const std::string& host, uint16_t port) {
+    std::string out;
+    for (char c : host) out += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-') ? c : '_';
+    return out + "_" + std::to_string(port);
+}
+
+// a GET over plain HTTP (the server's own file port); the body to sink, false on any failure
+template <class Sink>
+bool Get(const std::string& host, uint16_t port, const std::string& path, Sink&& sink, std::string& error) {
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
+        error = "the server's address could not be found";
+        return false;
+    }
+    Sock s = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+    if (BadSock(s)) {
+        freeaddrinfo(res);
+        error = "no socket";
+        return false;
+    }
+#ifdef _WIN32
+    DWORD ms = 15000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ms), sizeof ms);
+#else
+    timeval tv{15, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
+    const bool connected = connect(s, res->ai_addr, int(res->ai_addrlen)) == 0;
+    freeaddrinfo(res);
+    if (!connected) {
+        CloseSock(s);
+        error = "the server's file port did not answer";
+        return false;
+    }
+    const std::string req = "GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+    if (send(s, req.data(), int(req.size()), 0) != int(req.size())) {
+        CloseSock(s);
+        error = "the request could not be sent";
+        return false;
+    }
+    std::string head;
+    char buf[1 << 15];
+    bool body = false, ok = true;
+    for (;;) {
+        const int n = int(recv(s, buf, sizeof buf, 0));
+        if (n <= 0) break;
+        if (body) {
+            if (!sink(buf, size_t(n))) {
+                ok = false;
+                error = "the song could not be written";
+                break;
+            }
+            continue;
+        }
+        head.append(buf, size_t(n));
+        const size_t end = head.find("\r\n\r\n");
+        if (end == std::string::npos) {
+            if (head.size() > 16384) {
+                ok = false;
+                break;
+            }
+            continue;
+        }
+        if (head.compare(0, 9, "HTTP/1.1 ") && head.compare(0, 9, "HTTP/1.0 ")) {
+            ok = false;
+            error = "not an HTTP answer";
+            break;
+        }
+        if (head.compare(9, 3, "200")) {
+            ok = false;
+            error = "the server answered " + head.substr(9, 3);
+            break;
+        }
+        body = true;
+        const std::string rest = head.substr(end + 4);
+        if (!rest.empty() && !sink(rest.data(), rest.size())) {
+            ok = false;
+            break;
+        }
+    }
+    CloseSock(s);
+    return ok && body;
+}
+
+struct Entry {
+    int number = 0;
+    uint64_t size = 0;
+    int64_t modified = 0;
+    std::string name;
+};
+
+std::vector<Entry> Parse(const std::string& text) {
+    std::vector<Entry> out;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        Entry e;
+        size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1),
+               c = b == std::string::npos ? b : line.find('\t', b + 1);
+        if (c == std::string::npos) continue;
+        e.number = std::atoi(line.substr(0, a).c_str());
+        e.size = std::strtoull(line.substr(a + 1, b - a - 1).c_str(), nullptr, 10);
+        e.modified = std::strtoll(line.substr(b + 1, c - b - 1).c_str(), nullptr, 10);
+        e.name = line.substr(c + 1);
+        // a plain file name, a song's extension
+        if (e.name.empty() || e.name[0] == '.' || e.name.find_first_of("/\\:*?\"<>|") != std::string::npos) continue;
+        const size_t dot = e.name.rfind('.');
+        std::string ext = dot == std::string::npos ? std::string() : e.name.substr(dot);
+        for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext != ".mp3" && ext != ".flac" && ext != ".wav") continue;
+        out.push_back(e);
+        if (out.size() >= 64) break;
+    }
+    return out;
+}
+
+std::string ReadFile(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::ostringstream s;
+    s << f.rdbuf();
+    return s.str();
+}
+
+void Note(const std::string& text) {
+    std::lock_guard<std::mutex> hold(g_note_lock);
+    g_note = text;
+}
+
+void Sync(std::string host, uint16_t port) {
+    const fs::path dir = Root() / FolderName(host, port);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    std::string index, error;
+    if (!Get(host, port, "/tracks/index.txt", [&](const char* d, size_t n) { return index.append(d, n), index.size() < (1 << 20); },
+             error)) {
+        LOGW("server tracks: the list from %s:%u: %s", host.c_str(), port, error.c_str());
+        return;
+    }
+    const std::vector<Entry> songs = Parse(index);
+    const std::vector<Entry> had = Parse(ReadFile(dir / "index.txt"));
+    int fetched = 0, failed = 0;
+    for (const Entry& e : songs) {
+        const fs::path to = dir / U8(e.name);
+        bool same = false;
+        for (const Entry& h : had)
+            if (h.name == e.name && h.size == e.size && h.modified == e.modified) same = true;
+        if (same && fs::is_regular_file(to, ec) && fs::file_size(to, ec) == e.size) continue;
+        fs::path part = to;
+        part += ".part";
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        uint64_t got = 0;
+        const bool ok = out && Get(host, port, "/tracks/" + std::to_string(e.number),
+                                   [&](const char* d, size_t n) {
+                                       got += n;
+                                       out.write(d, std::streamsize(n));
+                                       return bool(out) && got <= e.size;
+                                   },
+                                   error);
+        out.close();
+        if (!ok || got != e.size) {
+            LOGW("server tracks: %s: %s", e.name.c_str(), ok ? "cut short" : error.c_str());
+            fs::remove(part, ec);
+            failed++;
+            continue;
+        }
+        fs::rename(part, to, ec);
+        if (ec) {
+            fs::remove(to, ec);
+            fs::rename(part, to, ec);
+        }
+        fetched++;
+    }
+    // songs the server no longer has
+    int removed = 0;
+    for (const fs::directory_entry& f : fs::directory_iterator(dir, ec)) {
+        if (!f.is_regular_file(ec) || f.path().filename() == "index.txt") continue;
+        bool keep = false;
+        for (const Entry& e : songs)
+            if (f.path().filename() == U8(e.name)) keep = true;
+        if (!keep) fs::remove(f.path(), ec), removed++;
+    }
+    if (!failed) std::ofstream(dir / "index.txt", std::ios::binary) << index;
+    std::ofstream(Root() / "active.txt", std::ios::binary) << FolderName(host, port);
+    LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
+         songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
+    if (fetched || removed)
+        Note("This server's songs are downloaded. They play from the next time you start the game.");
+    else if (failed)
+        Note("Some of this server's songs could not be downloaded. They are tried again at the next sign-in.");
+}
+
+}  // namespace
+
+// menus.cpp, connected to a server: its tracks fetched (on) or no longer used (off)
+void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
+    if (!on) {
+        std::error_code ec;
+        const std::string active = ReadFile(Root() / "active.txt");
+        if (!active.empty() && active == FolderName(host, port)) {
+            fs::remove(Root() / "active.txt", ec);
+            LOGR("server tracks: %s:%u turned its tracks off: the player's own from the next start", host.c_str(), port);
+            Note("This server no longer has its own songs. Yours play from the next time you start the game.");
+        }
+        return;
+    }
+    if (g_busy.exchange(true)) return;
+    std::thread([host, port] {
+#ifdef _WIN32
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+        Sync(host, port);
+#ifdef _WIN32
+        WSACleanup();
+#endif
+        g_busy = false;
+    }).detach();
+}
+
+// menus.cpp, each tick: a note for the player (once), else empty
+std::string ServerTracksNote() {
+    std::lock_guard<std::mutex> hold(g_note_lock);
+    std::string out;
+    out.swap(g_note);
+    return out;
+}
+
+// custom_tracks.cpp, at the start: the folder of the server whose tracks were on at its last sign-in, else empty
+fs::path ServerTracksFolder() {
+    std::string active = ReadFile(Root() / "active.txt");
+    while (!active.empty() && (active.back() == '\n' || active.back() == '\r' || active.back() == ' ')) active.pop_back();
+    if (active.empty() || active.find_first_of("/\\") != std::string::npos || active[0] == '.') return {};
+    std::error_code ec;
+    const fs::path dir = Root() / active;
+    return fs::is_directory(dir, ec) ? dir : fs::path();
+}
+
+}  // namespace fn2

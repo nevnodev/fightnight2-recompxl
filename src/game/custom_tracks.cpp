@@ -49,6 +49,7 @@
 namespace fn2 {
 
 namespace fs = std::filesystem;
+fs::path ServerTracksFolder();  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
 
 namespace {
@@ -468,14 +469,24 @@ bool Decode(const fs::path& p, Pcm& pcm) {
 
 // after the disc is mounted, before the game starts: the songs' files rebuilt in memory
 void CustomTracksLoad() {
-    const fs::path dir = Folder();
-    if (dir.empty()) return;
+    const fs::path own = Folder(), server = ServerTracksFolder();
+    if (own.empty() && server.empty()) return;
+    const fs::path dir = server.empty() ? own : server;  // named in the log
     kernel::Disc* disc = kernel::MountedDiscForChanges();
     if (!disc) {
         LOGW("custom tracks: the game is not a disc image, so custom tracks are off (folder installs come later)");
         return;
     }
-    std::vector<Song> songs = FindSongs(dir);
+    // a server's songs first (its owner's), then the player's own; the game's own keep the places left
+    std::vector<Song> songs = server.empty() ? std::vector<Song>() : FindSongs(server);
+    if (!server.empty()) LOGR("custom tracks: %zu song%s of the server's from %s", songs.size(), songs.size() == 1 ? "" : "s",
+                              server.string().c_str());
+    if (!own.empty())
+        for (Song& s : FindSongs(own)) {
+            bool taken = false;
+            for (const Song& t : songs) taken |= Lower(t.name) == Lower(s.name);
+            if (!taken) songs.push_back(std::move(s));
+        }
     if (songs.empty()) return;
     if (songs.size() > 9) {
         LOGW("custom tracks: %zu songs, the game has places for 9: the first 9 by name are used", songs.size());
