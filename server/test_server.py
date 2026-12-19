@@ -47,6 +47,7 @@ class Game:
         spub = d[16:48]
         name = d[49:49 + d[48]].decode()
         self.classic = d[49 + d[48]] if len(d) > 49 + d[48] else None  # the classic loading seconds after the name
+        self.flags2 = d[50 + d[48]] if len(d) > 50 + d[48] else None   # then 1 a MORE menu, 2 the server's tracks
         shared = self.key.exchange(X25519PublicKey.from_public_bytes(spub))
         self.aead = ChaCha20Poly1305(hashlib.blake2b(b"FN2S key" + self.pub + spub, key=shared, digest_size=32).digest())
         return proto, flags, name
@@ -143,6 +144,11 @@ def passwords():
         st = g.ask(0x1F, s8("nev@example.com"), 0x13)
         assert st[5] == acc.OK, st
         otp = outbox_otp(outbox, "nev@example.com")
+        bad = "000000" if otp != "000000" else "111111"
+        st = g.ask(0x22, s8("nev@example.com") + s8(bad) + s8("") + g.device, 0x13)
+        assert st[5] == acc.BAD_CODE, st  # the code checked alone: wrong
+        st = g.ask(0x22, s8("nev@example.com") + s8(otp[:3] + " " + otp[3:]) + s8("") + g.device, 0x13)
+        assert st[5] == acc.OK, st  # right, and nothing changed: no sign-in yet
         st = g.ask(0x22, s8("nev@example.com") + s8(otp) + s8("short") + g.device, 0x16)
         assert st[5] == acc.PASSWORD_WEAK, st
         st = g.ask(0x22, s8("nev@example.com") + s8(otp[:3] + " " + otp[3:]) + s8("hunter22!") + g.device, 0x16)
@@ -409,6 +415,15 @@ def main():
         st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 1]), 0x13)  # off again
         g7.info()
         assert st[5] == acc.OK and g7.classic == 0, (st, g7.classic)
+        assert g7.flags2 == 0, g7.flags2  # no pages.json: no MORE menu; tracks off
+        st = g4.ask(0x1D, s8("") + s8("") + bytes([0, 0, 2]), 0x13)  # a player cannot turn the tracks on
+        assert st[5] == acc.NOT_ALLOWED, st
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 2]), 0x13)
+        g7.info()
+        assert st[5] == acc.OK and g7.flags2 == 2 and g7.classic == 0, (st, g7.flags2)
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 1]), 0x13)
+        g7.info()
+        assert st[5] == acc.OK and g7.flags2 == 0, (st, g7.flags2)
         g6 = Game()
         g6.device = g4.device
         g6.info()
@@ -419,7 +434,26 @@ def main():
         srv.terminate()
         srv.wait()
     passwords()
+    tracks_files()
     print("ALL OK")
+
+
+def tracks_files():
+    """www/tracks: its list (tracks/index.txt) and its songs by number, names with spaces too"""
+    import tempfile
+    from fn2_server import Files
+    with tempfile.TemporaryDirectory() as root:
+        files = Files(root)
+        assert files.tracks_index() == b""
+        os.makedirs(os.path.join(root, "tracks"))
+        for name, data in (("My Song.mp3", b"x" * 10), ("My Song.load1.mp3", b"y" * 3), ("notes.txt", b"z"),
+                           (".hidden.mp3", b"h")):
+            with open(os.path.join(root, "tracks", name), "wb") as f:
+                f.write(data)
+        lines = files.tracks_index().decode().splitlines()
+        assert [l.split("\t")[3] for l in lines] == ["My Song.load1.mp3", "My Song.mp3"], lines
+        assert lines[1].split("\t")[:2] == ["1", "10"], lines
+    print("tracks OK")
 
 
 if __name__ == "__main__":

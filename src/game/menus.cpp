@@ -62,6 +62,9 @@ bool TypingCancelled();                          // typing.cpp: the keyboard clo
 int TypingTake();                                // typing.cpp: a character typed for our keyboard (0: none)
 bool PopupShown(X86Context& ctx);                // menu_hover.cpp: a popup is up
 void LanButton(int button);                      // below
+void ServerTracksSync(const std::string& host, uint16_t port, bool on);  // server_tracks.cpp
+std::string ServerTracksNote();
+void ServerTracksLeave();  // the server left: its songs no longer used
 void LanRulesHost();                             // lan_rules.cpp
 bool LanRulesOpening();
 bool LanRulesMode();
@@ -420,6 +423,7 @@ bool OnlineInfo(const std::string& server, const std::string& key);
 std::string OnlineServerKey();
 int OnlineFlags();
 int OnlineClassic();  // INFO3_R's classic loading seconds
+int OnlineFlags2();   // INFO3_R's second flags: 1 a MORE menu, 2 the server's own tracks
 bool CopyText(const std::string& text);
 std::string PasteText();
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
@@ -437,13 +441,15 @@ namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
                  JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
-                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk };
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
-enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page };
+enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page,
+                 CheckOtp };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
                  kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed, kBadPassword,
                  kNeedUpdate, kPasswordWeak, kRegisterClosed };
 // the server's INFO3_R flags (fn2_server.py): how its players sign in, as its owner chose
+enum : int { kf2More = 1, kf2Tracks = 2 };
 enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, kfClosed = 32, kfPages = 64, kfRollback = 128 };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
@@ -495,6 +501,7 @@ int g_act = 0;                   // the action shown (PlayerActions)
 std::string g_new_name, g_new_welcome;  // what the owner sent (SET_SERVER; empty: unchanged)
 uint8_t g_new_rollback = 0;              // and rollback: 0 unchanged, 1 off, 2 on
 uint8_t g_new_classic = 0;               // and classic loading: 0 unchanged, 1 off, 2/3/4 10/20/30 s
+int g_server_flags2 = 1;                 // INFO3_R's second flags (kf2More, kf2Tracks)
 int g_server_classic = 0;                // the server's classic loading seconds (INFO3_R), 0 the players' own
 std::string g_server_welcome;   // the server's welcome message, as it was at sign-in or last set
 // the online menus' back stack: the menu screens shown on the way here (B and BACK go to the one before)
@@ -504,8 +511,14 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
     UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode,
-    More, PageRow, Rollback, Classic
+    More, PageRow, Rollback, Classic, Tracks
 };
+// SERVER SETTINGS' switches, as create-a-champ's first screen: left and right change one (its leftright sound), and
+// leaving the screen saves what changed in one request. -1: unchanged
+int g_set_rollback = -1, g_set_classic = -1, g_set_tracks = -1;
+bool g_set_saving = false;    // that request is out (Ask::SetServer)
+std::atomic<int> g_lr{0};     // left (-1) or right (+1) pressed on SERVER SETTINGS (the pad hook; the tick takes it)
+bool g_quiet_present = false;  // the menu shown again for a switch's new value: only the value said
 struct Row {
     std::string text;  // drawn (a tape holds about 20 letters)
     Act act;
@@ -714,6 +727,29 @@ Pop AskSignInPw(const std::string& password) {
     f.insert(f.end(), dev.begin(), dev.end());
     return StartAsk(Ask::SignInPw, 0x1E, f);
 }
+// SERVER SETTINGS left with switches changed: one request with them all (name and welcome unchanged)
+Pop SaveSwitches() {
+    std::vector<uint8_t> f;
+    PutStr(f, "");
+    PutStr(f, "");
+    f.push_back(g_set_rollback < 0 ? 0 : g_set_rollback ? 2 : 1);
+    f.push_back(g_set_classic < 0 ? 0 : uint8_t(1 + g_set_classic / 10));
+    f.push_back(g_set_tracks < 0 ? 0 : g_set_tracks ? 2 : 1);
+    g_new_name.clear(), g_new_welcome.clear(), g_new_rollback = 0, g_new_classic = 0;
+    g_set_saving = true;
+    return StartAsk(Ask::SetServer, 0x1D, f);
+}
+// the emailed code checked before a password is asked for: SET_PASSWORD with no password (a server before this
+// answers PASSWORD_WEAK: the password is asked for, and the code checked with it, as before)
+Pop AskCheckOtp() {
+    std::vector<uint8_t> f;
+    PutStr(f, g_email);
+    PutStr(f, g_otp);
+    PutStr(f, "");
+    const auto dev = DeviceId();
+    f.insert(f.end(), dev.begin(), dev.end());
+    return StartAsk(Ask::CheckOtp, 0x22, f);
+}
 Pop AskSetPw(const std::string& password) {
     std::vector<uint8_t> f;
     PutStr(f, g_email);
@@ -853,6 +889,27 @@ Pop Back() {
 }
 std::string Upper(std::string s);
 // a real menu's rows and title; what is said as it opens
+// a SERVER SETTINGS switch's value as shown, what was changed on the screen first
+bool SwitchRollback() { return g_set_rollback >= 0 ? g_set_rollback == 1 : (g_server_flags & kfRollback) != 0; }
+int SwitchClassic() { return g_set_classic >= 0 ? g_set_classic : g_server_classic; }
+bool SwitchTracks() { return g_set_tracks >= 0 ? g_set_tracks == 1 : (g_server_flags2 & kf2Tracks) != 0; }
+std::string SwitchValue(Act a) {
+    if (a == Act::Rollback) return SwitchRollback() ? "ON" : "OFF";
+    if (a == Act::Tracks) return SwitchTracks() ? "ON" : "OFF";
+    const int c = SwitchClassic();
+    return c ? std::to_string(c) + " SECONDS" : std::string("PLAYERS' OWN");
+}
+bool IsSwitch(Act a) { return a == Act::Rollback || a == Act::Classic || a == Act::Tracks; }
+// left (-1) or right (+1) on a switch: its next value (rollback and tracks flip; classic: players' own, 10, 20, 30)
+void SwitchStep(Act a, int d) {
+    if (a == Act::Rollback) g_set_rollback = SwitchRollback() ? 0 : 1;
+    if (a == Act::Tracks) g_set_tracks = SwitchTracks() ? 0 : 1;
+    if (a == Act::Classic) g_set_classic = ((SwitchClassic() / 10) + (d < 0 ? 3 : 1)) % 4 * 10;
+    if (g_set_rollback == ((g_server_flags & kfRollback) ? 1 : 0)) g_set_rollback = -1;  // back as saved
+    if (g_set_tracks == ((g_server_flags2 & kf2Tracks) ? 1 : 0)) g_set_tracks = -1;
+    if (g_set_classic == g_server_classic) g_set_classic = -1;
+}
+bool SwitchesChanged() { return g_set_rollback >= 0 || g_set_classic >= 0 || g_set_tracks >= 0; }
 std::string MenuRows(Pop p) {
     g_menu_rows.clear();
     std::string say;
@@ -870,7 +927,8 @@ std::string MenuRows(Pop p) {
                        {"JOIN A FIGHT", Act::Join},
                        {"JOIN BY CODE", Act::JoinCode, 0, "JOIN A PRIVATE FIGHT BY ITS CODE"}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
-        if (ServerFlags() & kfPages) g_menu_rows.push_back({"MORE", Act::More, 0, "MORE FROM THIS SERVER"});
+        if (ServerFlags() & kfPages && g_server_flags2 & kf2More)  // nothing more on the server: no row for it
+            g_menu_rows.push_back({"MORE", Act::More, 0, "MORE FROM THIS SERVER"});
         if (std::getenv("FN2_MENU_ROWS"))  // testing: as many rows as the menu draws
             while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
                 g_menu_rows.push_back({"ROW " + std::to_string(g_menu_rows.size() + 1), Act::Back});
@@ -946,14 +1004,12 @@ std::string MenuRows(Pop p) {
         g_menu_rows = {{"NAME", Act::EditName, 0, "NAME: " + g_server_name},
                        {"WELCOME MESSAGE", Act::EditWelcome, 0,
                         "WELCOME MESSAGE: " + (g_server_welcome.empty() ? std::string("NONE") : g_server_welcome)},
-                       {g_server_flags & kfRollback ? "ROLLBACK: ON" : "ROLLBACK: OFF", Act::Rollback, 0,
-                        g_server_flags & kfRollback ? "ROLLBACK NETCODE: ON. A TURNS IT OFF." : "ROLLBACK NETCODE: OFF. A TURNS IT ON."},
-                       {g_server_classic ? "CLASSIC LOADING: " + std::to_string(g_server_classic) + " SECONDS"
-                                         : std::string("CLASSIC LOADING: PLAYERS' OWN"), Act::Classic, 0,
-                        (g_server_classic ? "CLASSIC LOADING SCREENS: " + std::to_string(g_server_classic) +
-                                                " SECONDS FOR EVERY FIGHT ON THIS SERVER."
-                                          : std::string("CLASSIC LOADING SCREENS: EACH PLAYER'S OWN SETTING.")) +
-                            " A CHANGES IT."}};
+                       {"ROLLBACK: < " + SwitchValue(Act::Rollback) + " >", Act::Rollback, 0,
+                        "ROLLBACK NETCODE, " + SwitchValue(Act::Rollback) + ". LEFT AND RIGHT CHANGE IT."},
+                       {"CLASSIC LOADING: < " + SwitchValue(Act::Classic) + " >", Act::Classic, 0,
+                        "CLASSIC LOADING SCREENS, " + SwitchValue(Act::Classic) + ". LEFT AND RIGHT CHANGE IT."},
+                       {"SERVER TRACKS: < " + SwitchValue(Act::Tracks) + " >", Act::Tracks, 0,
+                        "THE SERVER'S OWN SONGS FOR ITS PLAYERS, " + SwitchValue(Act::Tracks) + ". LEFT AND RIGHT CHANGE IT."}};
     } else if (p == Pop::Page) {
         g_menu_title = Upper(g_page_title.empty() ? std::string("MORE") : g_page_title);
         for (size_t i = 0; i < g_page_rows.size() && i < kMenuMax; i++)
@@ -994,6 +1050,8 @@ Pop MenuPick(int row) {
     case Act::Server: return Pop::ServerSet;
     case Act::EditName: g_entry = g_server_name; return Pop::EnterServerName;
     case Act::EditWelcome: g_entry = g_server_welcome; return Pop::EnterWelcome;
+    case Act::Tracks:
+        return Pop::ServerSet;  // A on a switch: the tick steps it (as right)
     case Act::Rollback: {  // the owner's switch: fights paired from now on use rollback netcode, or not
         g_new_name.clear(), g_new_welcome.clear();
         g_new_classic = 0;
@@ -1121,7 +1179,7 @@ void Present(X86Context& ctx, Pop p) {
         const std::string first = g_menu_rows[row].say.empty() ? g_menu_rows[row].text : g_menu_rows[row].say;
         MenuOwnShown(first.c_str());
         AskAS(ctx, "callGF2", "_root.gMainScreen", {std::to_string(g_menu_rows.size()).c_str(), std::to_string(row).c_str()});
-        Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + first).c_str());
+        if (!g_quiet_present) Speak((g_menu_title + ". " + (say.empty() ? std::string() : say + " ") + first).c_str());
         return;
     }
     if (p == Pop::None) {  // the title's own rows back
@@ -1290,6 +1348,12 @@ Pop Answered(const std::vector<uint8_t>& a) {
                                         Pop::EnterGuest);
         [[fallthrough]];
     case Ask::SignInPw:
+    case Ask::CheckOtp:
+        g_entry.clear();
+        if (st == kBadCode)
+            return Say("THAT CODE IS NOT RIGHT, OR IT HAS RUN OUT. CHECK THE EMAIL, OR LEAVE IT EMPTY FOR A NEW ONE.", Pop::EnterOtp);
+        if (st == kOk || st == kPasswordWeak) return Say("THE CODE IS RIGHT. NOW CHOOSE A PASSWORD.", Pop::NewPw);
+        return Say("THE SERVER DID NOT CHECK THE CODE. TRY AGAIN.", Pop::EnterOtp);
     case Ask::SetPw:
         if (st == kBadPassword) {
             g_entry.clear();
@@ -1353,6 +1417,24 @@ Pop Answered(const std::vector<uint8_t>& a) {
         return Say("YOU CAN'T DO THAT TO THIS PLAYER.", Pop::Players);
     }
     case Ask::SetServer:
+        if (g_set_saving) {  // the switches, saved on leaving the screen
+            g_set_saving = false;
+            if (st != kOk) {
+                g_set_rollback = g_set_classic = g_set_tracks = -1;
+                return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S SETTINGS. NOTHING WAS SAVED.", Pop::Admin);
+            }
+            if (g_set_rollback >= 0) g_server_flags = g_set_rollback ? g_server_flags | kfRollback : g_server_flags & ~kfRollback;
+            if (g_set_classic >= 0) g_server_classic = g_set_classic;
+            if (g_set_tracks >= 0) g_server_flags2 = g_set_tracks ? g_server_flags2 | kf2Tracks : g_server_flags2 & ~kf2Tracks;
+            const bool tracks = g_set_tracks >= 0;
+            g_set_rollback = g_set_classic = g_set_tracks = -1;
+            return Say(std::string("SETTINGS SAVED.") +
+                           (tracks ? (g_server_flags2 & kf2Tracks
+                                          ? " PLAYERS GET THE SERVER'S SONGS WHEN THEY SIGN IN, AND HEAR THEM FROM THEIR NEXT START."
+                                          : " PLAYERS HEAR THEIR OWN SONGS AGAIN FROM THEIR NEXT START.")
+                                   : ""),
+                       Pop::Admin);
+        }
         if (st != kOk) return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S SETTINGS.", Pop::ServerSet);
         if (g_new_rollback) {
             const bool on = g_new_rollback == 2;
@@ -1527,6 +1609,14 @@ void LanPopupPad(input::Pad& pad) {
         g_kb == Kb::Off)
         g_popup_b = true;
     b_held = pad.analog[1] > 128;
+    if (!g_entry_up && g_menu_shown && g_up == Pop::ServerSet && g_kb == Kb::Off) {  // its switches: left and right
+        static int lr_was = 0;
+        int lr = (pad.buttons & 4) || pad.lx < -16000 ? -1 : (pad.buttons & 8) || pad.lx > 16000 ? 1 : 0;
+        if (lr && lr != lr_was) g_lr = lr;
+        lr_was = lr;
+        pad.buttons &= uint16_t(~0x0C);
+        pad.lx = 0;
+    }
     if (!g_entry_up) {
         was = pad.buttons;
         return;
@@ -1586,6 +1676,7 @@ void OnlineTypeTest(const std::string& text) {
 
 // 0: the first button (goOnline), 1: the second (goCareer), also B on the title menu with no popup up; 2: B on a
 // menu screen (back)
+extern std::atomic<int64_t> g_button_at;  // below
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
     if (g_kb == Kb::Shown) {  // the keyboard's own Enter or A also reached the popup under it: the keyboard's close
@@ -1593,6 +1684,8 @@ void LanButton(int button) {
         return;
     }
     LOGR("fn2: menus: button %d on %d (menu %d, back %d)", button, int(g_up), int(g_menu_shown), int(g_back.load()));
+    g_button_at = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch()).count();
     if (button == 1 && std::chrono::steady_clock::now() - g_backed < std::chrono::milliseconds(600)) {
         g_swallow = true;
         return;
@@ -1602,6 +1695,8 @@ void LanButton(int button) {
     if (g_menu_shown && IsReal(g_up)) {  // a real menu: A on a row (which one: the next tick), else back
         g_back = false;
         if (button == 0) g_pick = true, g_next = Pop::None;
+        else if (g_up == Pop::ServerSet && SwitchesChanged()) g_back_sfx = true, g_next = SaveSwitches();
+        else if (g_up == Pop::Online) g_next = Pop::LeaveAsk;  // leaving the server: asked first
         else if (g_back_sfx = true, (g_next = Back()) == Pop::None) g_close = true;  // back to the title's own rows: at the next tick
         return;
     }
@@ -1706,7 +1801,7 @@ void LanButton(int button) {
     case Pop::EnterOtp:
         if (button == 0 && g_entry.size() == 6) {
             g_otp = g_entry, g_entry.clear();
-            g_next = Pop::NewPw;
+            g_next = AskCheckOtp();  // the code right first, then the password
         } else if (button == 0 && g_entry.empty()) {
             g_next = AskMailCode();  // another code
         } else if (button == 0) {
@@ -1924,6 +2019,17 @@ void LanButton(int button) {
     case Pop::PageAsk:
         g_next = button == 0 && g_page_pick < g_page_rows.size() ? AskPage(g_page_rows[g_page_pick].arg, "yes") : Pop::Page;
         break;
+    case Pop::LeaveAsk:
+        if (button == 0) {  // left: what the server gave is put back to the player's own, then the menu before it
+            ServerTracksLeave();
+            net::OnlineStop();
+            if (!g_trail.empty() && g_trail.back() == Pop::Online) g_trail.pop_back();
+            g_next = g_trail.empty() ? Pop::None : g_trail.back();
+            LOGR("fn2: menus: left the server");
+        } else {
+            g_next = Pop::Online;
+        }
+        break;
     case Pop::UpdateAsk:
         if (button == 0 && StartLauncher()) g_next = Pop::None;
         else if (button == 0) g_next = Say("OPEN THE GAME'S LAUNCHER TO UPDATE IT: IT GETS THE NEW VERSION.", Pop::None);
@@ -2045,6 +2151,7 @@ bool KbTick(X86Context& ctx) {
                 size_t n = 0;
                 for (char ch : paste) {
                     if ((unsigned char)ch < 32 || (unsigned char)ch > 126) continue;
+                    if (g_up == Pop::EnterOtp && !std::isdigit((unsigned char)ch)) continue;  // "123 456": its digits
                     if ((pw ? g_kb_secret.size() : g_kb_text.size()) >= EntryMax()) break;
                     if (pw) g_kb_secret += ch;
                     else g_kb_text += ch;
@@ -2069,7 +2176,13 @@ bool KbTick(X86Context& ctx) {
     const bool ok = !TypingCancelled();
     g_kb = Kb::Off;
     TypingFree(false, false);
-    if (ok) g_entry = text.substr(0, EntryMax());
+    if (ok) g_entry = text.substr(0, g_up == Pop::EnterOtp ? 64 : EntryMax());
+    if (g_up == Pop::EnterOtp) {  // the digits only (the email shows the code in two halves)
+        std::string digits;
+        for (char c : g_entry)
+            if (std::isdigit((unsigned char)c)) digits += c;
+        g_entry = digits.substr(0, 6);
+    }
     if (g_up == Pop::EnterCode || g_up == Pop::EnterFn)
         for (char& c : g_entry) c = char(std::toupper((unsigned char)c));
     if (g_up == Pop::EnterEmail)
@@ -2288,6 +2401,7 @@ bool LanPopup() {
                : g_ask == Ask::Check    ? "CHECKING " + g_email + "..."
                : g_ask == Ask::MailCode ? "ASKING THE SERVER TO EMAIL A CODE..."
                : g_ask == Ask::SetPw    ? std::string("SAVING YOUR PASSWORD...")
+               : g_ask == Ask::CheckOtp ? std::string("CHECKING THE CODE...")
                                         : std::string("SIGNING IN...");
         b0 = "CANCEL", b1 = "KEEP WAITING";
         break;
@@ -2323,6 +2437,12 @@ bool LanPopup() {
         break;
     case Pop::UpdateAsk:
         title = "UPDATE", text = g_update_text, b0 = "UPDATE", b1 = "NOT NOW";
+        break;
+    case Pop::LeaveAsk:
+        title = "ONLINE";
+        text = "LEAVE " + (g_server_name.empty() ? std::string("THE SERVER") : Upper(g_server_name)) +
+               "? WHAT THE SERVER SET, SUCH AS ITS SONGS, GOES BACK TO YOUR OWN. YOU STAY SIGNED IN FOR NEXT TIME.";
+        b0 = "YES", b1 = "NO";
         break;
     case Pop::WaitHost:
         if (g_online) {
@@ -2400,8 +2520,22 @@ void TitleQuit(X86Context& ctx) {
     AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
 }
 
+// a SERVER SETTINGS switch stepped: create-a-champ's leftright sound, the screen shown again on that row, the value
+// said (saved when the screen is left)
+void SwitchMoved(X86Context& ctx, int row, int d) {
+    const Act a = g_menu_rows[size_t(row)].act;
+    SwitchStep(a, d);
+    AskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=leftright"});
+    g_menu_row[Pop::ServerSet] = row;
+    g_quiet_present = true;
+    Present(ctx, Pop::ServerSet);
+    g_quiet_present = false;
+    Speak(SwitchValue(a).c_str());
+}
+
 void LanPopupTick(X86Context& ctx) {
     GameModesTick(ctx);
+    if (const std::string note = ServerTracksNote(); !note.empty()) Speak(note.c_str());
     if (Screen() != "MAINMENU") {
         if (g_kb != Kb::Off) g_kb = Kb::Off, TypingFree(false, false);
         return;
@@ -2414,10 +2548,17 @@ void LanPopupTick(X86Context& ctx) {
     }
     // the game's own back sound ("cancel") out of a menu, as its screens play it (A on a row plays its forward itself)
     if (g_back_sfx.exchange(false)) AskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=cancel"});
+    const int lr = g_lr.exchange(0);
     if (g_pick.exchange(false)) {  // A on a real menu's row
         const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
         g_menu_row[g_up] = row;
+        if (g_up == Pop::ServerSet && size_t(row) < g_menu_rows.size() && IsSwitch(g_menu_rows[size_t(row)].act))
+            return SwitchMoved(ctx, row, 1);  // A on a switch: as right
         return Present(ctx, MenuPick(row));
+    }
+    if (lr && g_menu_shown && g_up == Pop::ServerSet) {
+        const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
+        if (size_t(row) < g_menu_rows.size() && IsSwitch(g_menu_rows[size_t(row)].act)) return SwitchMoved(ctx, row, lr);
     }
     if (g_close.exchange(false)) return Present(ctx, Pop::None);
     if (g_moved.exchange(false) && g_menu_shown) {
@@ -2484,6 +2625,16 @@ void LanPopupTick(X86Context& ctx) {
             g_key = net::OnlineServerKey();
             g_server_flags = net::OnlineFlags();
             g_server_classic = net::OnlineClassic();
+            g_server_flags2 = net::OnlineFlags2();
+            {  // the server's own songs: fetched when its owner has them on (server_tracks.cpp)
+                std::string host = g_server_addr;
+                uint16_t port = 41960;
+                if (const size_t colon = host.rfind(':'); colon != std::string::npos) {
+                    port = uint16_t(std::atoi(host.c_str() + colon + 1));
+                    host.resize(colon);
+                }
+                if (!host.empty() && port) ServerTracksSync(host, port, (g_server_flags2 & kf2Tracks) != 0);
+            }
             SaveServer();
             Speak(("Connected to " + name + ".").c_str());
             g_entry = g_email;
@@ -2617,6 +2768,16 @@ void LanRulesHostStop() {
 
 // the session began (netplay.cpp closes the popup): no popup up any more
 void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false, g_rules_hosting = false; }
+// the bsearch hook below: the sound goOnline plays after a button (its forward) is left out when the button opened a
+// prompt or a message: those play the popup's own sound (helpin) as they show
+std::atomic<int64_t> g_button_at{0};
+bool MuteForward() {
+    const int64_t at = g_button_at.exchange(0);
+    if (!at) return false;
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+    return now - at < 200 && g_chosen && g_next != Pop::None && !IsReal(g_next);
+}
 // the reader (access_menu.cpp): our menu says its own rows (on a move: the row the focus manager has, next tick)
 bool OwnMenuUp() { return g_menu_shown; }
 void OwnMenuMoved() { g_moved = true; }
@@ -2644,6 +2805,18 @@ X86_FUNC(sub_00260D54) {
         if (name == "FN2_PCMODE") fn2::PcPageEnter();
         if (name == "FN2_VKBOPEN" || name == "FN2_VKBCLOSE") fn2::TypingEvent(name);
         if (name == "FN2_VKBCLOSE") fn2::KbClosed();
+        if (name == "PlayFeSfx" && fn2::MuteForward()) {  // A that opens a prompt: its own sound (helpin), no forward
+            static uint32_t own = 0;
+            if (!own) {
+                own = mem::AllocSystem(32);
+                kernel::W32(own, own + 4);
+                std::memcpy(kernel::HostPtr(own + 4), "Apt_IsDemoEnabled", 18);  // a question with no effect
+            }
+            kernel::W32(ctx.esp + 4, own);
+            __imp__sub_00260D54(ctx, base);
+            kernel::W32(ctx.esp + 4, key);
+            return;
+        }
         if (name == "FN2_VKBKEY") {  // a typed key wanted: FE_GetAutoSaveFlag answers, its iFlag the key's code
             fn2::TypingFetch();
             static uint32_t own = 0;

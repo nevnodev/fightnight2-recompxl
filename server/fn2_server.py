@@ -39,7 +39,8 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   0x1F MAIL_CODE    email                         -> 0x13 RESULT   (a six-digit one-time code by email, to set a password)
   0x22 SET_PASSWORD email, one-time code, password, device (16) -> 0x16 WELCOME (signs in; the code may be empty on a
                     server that sends no email, for the account this game key signed in or registered as, with no
-                    password yet)
+                    password yet). With no password and a code: the code checked alone -> 0x13 RESULT (OK or
+                    BAD_CODE; nothing changes, no sign-in), so the game asks for the password only once the code is right
   0x23 GUEST        nickname                      -> 0x16 WELCOME  (--auth none: no accounts, a nickname only)
   WELCOME ends with the server's welcome message (a string), then a byte: 1 set a password now (nothing else is
   allowed until then), 2 the server offers passwords and this account has none. SIGN_IN and RESUME end with a
@@ -125,6 +126,7 @@ CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST
     PLAYERS_ASK, PLAYERS, ADMIN_ACT, SET_SERVER = range(0x10, 0x1E)
 SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST = 0x1E, 0x1F, 0x22, 0x23
 PAGE, PAGE_R = 0x24, 0x25  # server pages (fn2_pages.py)
+FLAGS2_MORE, FLAGS2_TRACKS = 1, 2
 F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED, F_PAGES = 1, 2, 4, 8, 16, 32, 64  # INFO3_R flags
 F_ROLLBACK = 128
 C_PASSWORDS = 1           # the game's features byte (after SIGN_IN's and RESUME's device): it knows passwords
@@ -274,6 +276,7 @@ class Server(asyncio.DatagramProtocol):
         self.classic = 0              # seconds the loading screen holds before a fight, 0 the players' own (the owner's)
         self.auth = auth              # how players sign in (--auth)
         self.closed = closed          # no new accounts from the game (--register closed)
+        self.tracks_on = False        # the server's own tracks (www/tracks) given to players (the owner's switch)
         self.guests = 0               # nickname-only players so far (--auth none): their made-up account numbers
         if accounts:                  # the owner's name and welcome, set in the game, win over --name
             stored = accounts.meta("name")
@@ -281,6 +284,7 @@ class Server(asyncio.DatagramProtocol):
                 self.name = stored.encode("utf-8")[:60]
             self.welcome = accounts.meta("welcome")
             self.rollback = accounts.meta("rollback") == "1"
+            self.tracks_on = accounts.meta("tracks") == "1"
             stored_classic = accounts.meta("classic_loading")
             self.classic = int(stored_classic) if stored_classic in ("10", "20", "30") else 0
         self.bad = {}        # ip -> [count of wrong invites, banned until]
@@ -443,7 +447,12 @@ class Server(asyncio.DatagramProtocol):
         (nonce,) = struct.unpack_from("<I", data, 5)
         players = len(self.by_host) + 2 * len(self.sessions)
         self.send(MAGIC + struct.pack("<BIHHHB", INFO3_R, nonce, 3, players, len(self.lobbies), self.flags()) + self.pub
-                  + bytes([len(self.name)]) + self.name + bytes([self.classic]), addr)
+                  + bytes([len(self.name)]) + self.name + bytes([self.classic, self.flags2()]), addr)
+
+    def flags2(self):
+        """INFO3_R's second flags byte (after the classic loading seconds): 1 the MORE menu has something (the
+        owner's pages.json gives it rows), 2 the server's own tracks are on (FLAGS2_TRACKS)"""
+        return (FLAGS2_MORE if self.pages.has_more() else 0) | (FLAGS2_TRACKS if self.tracks_on else 0)
 
     def flags(self):
         if self.auth == acc.AUTH_NONE:
@@ -615,9 +624,12 @@ class Server(asyncio.DatagramProtocol):
                     status, token, nick, role = await run(a.set_password, email, otp, password, device, ip, mine)
                 if status == acc.BAD_CODE:
                     self.count_bad(ip, BAD_SIGN_INS_BEFORE_BAN)
-                if status == acc.OK:
-                    gkey.account, gkey.nick, gkey.role, gkey.must_set = await run(a.account_id, email), nick, role, False
-                answer = self.welcome_msg(rid, status, token, role, nick, gkey)
+                if not password and status in (acc.OK, acc.BAD_CODE):  # the code checked alone: no sign-in
+                    answer = struct.pack("<BIBI", RESULT, rid, status, 0)
+                else:
+                    if status == acc.OK:
+                        gkey.account, gkey.nick, gkey.role, gkey.must_set = await run(a.account_id, email), nick, role, False
+                    answer = self.welcome_msg(rid, status, token, role, nick, gkey)
             elif kind == GUEST:
                 nick, at = get_str(body, 0)
                 nick = nick.strip()
@@ -658,6 +670,7 @@ class Server(asyncio.DatagramProtocol):
                 welcome, at = get_str(body, at)
                 rollback = body[at] if len(body) > at else 0
                 classic = body[at + 1] if len(body) > at + 1 else 0
+                tracks = body[at + 2] if len(body) > at + 2 else 0
                 if gkey.role != acc.OWNER:
                     status = acc.NOT_ALLOWED
                 else:
@@ -676,6 +689,10 @@ class Server(asyncio.DatagramProtocol):
                         self.classic = (0, 10, 20, 30)[classic - 1]
                         await run(a.set_meta, "classic_loading", str(self.classic))
                         logging.info("the owner set classic loading to %d s", self.classic)
+                    if tracks in (1, 2):
+                        self.tracks_on = tracks == 2
+                        await run(a.set_meta, "tracks", "1" if self.tracks_on else "0")
+                        logging.info("the owner turned the server's tracks %s", "on" if self.tracks_on else "off")
                     logging.info("the owner set the server's name %r and welcome %r", self.name.decode("utf-8"), self.welcome)
                 answer = struct.pack("<BIBI", RESULT, rid, status, 0)
         except (struct.error, IndexError):
@@ -799,6 +816,30 @@ class Files:
                 del self.open[ip]
             writer.close()
 
+    def tracks(self):
+        """www/tracks: the server's own songs (.mp3, .flac, .wav, named as the game's custom tracks folder wants), in
+        name order: [(name, full path, size, modified)]"""
+        folder = os.path.join(self.root, "tracks")
+        out = []
+        try:
+            names = sorted(os.listdir(folder), key=str.lower)
+        except OSError:
+            return out
+        for name in names:
+            full = os.path.join(folder, name)
+            if (name.startswith(".") or "/" in name or "\\" in name or len(name.encode("utf-8")) > 200
+                    or os.path.splitext(name)[1].lower() not in (".mp3", ".flac", ".wav") or not os.path.isfile(full)):
+                continue
+            st = os.stat(full)
+            out.append((name, full, st.st_size, int(st.st_mtime)))
+        return out[:64]
+
+    def tracks_index(self):
+        """tracks/index.txt: a line a song, "<number>\t<size>\t<modified>\t<file name>" (UTF-8); the file is
+        tracks/<number>"""
+        return "".join("%d\t%d\t%d\t%s\n" % (i, size, at, name)
+                       for i, (name, _, size, at) in enumerate(self.tracks())).encode("utf-8")
+
     async def answer(self, reader, writer, ip):
         head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HTTP_IDLE)
         if len(head) > 8192:
@@ -807,7 +848,21 @@ class Files:
         parts = lines[0].split(" ")
         if len(parts) != 3 or parts[0] not in ("GET", "HEAD"):
             return self.status(writer, 405, "Method Not Allowed")
-        path = self.path(parts[1])
+        url = parts[1].split("?", 1)[0]
+        if url == "/tracks/index.txt":
+            body = self.tracks_index()
+            writer.write(("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                          "Connection: close\r\n\r\n" % len(body)).encode())
+            if parts[0] == "GET":
+                writer.write(body)
+            await writer.drain()
+            return
+        if url.startswith("/tracks/") and url[8:].isdigit():
+            songs = self.tracks()
+            n = int(url[8:])
+            path = songs[n][1] if n < len(songs) else None
+        else:
+            path = self.path(parts[1])
         if not path:
             return self.status(writer, 404, "Not Found")
         size = os.path.getsize(path)

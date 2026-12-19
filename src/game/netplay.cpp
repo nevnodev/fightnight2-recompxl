@@ -1192,6 +1192,8 @@ struct Online {
     std::string rules;         // protocol 3: the host's rules, for the server's join list
     bool priv = false;         // a private fight: left out of the join list, joined by its code
     int classic = 0;           // INFO3_R's classic loading seconds (after the name)
+    int flags2 = 1;            // INFO3_R's second flags byte (after those): 1 a MORE menu, 2 the server's own tracks
+                               // (older servers send none: a MORE menu, no tracks)
     int flags = 0;             // INFO3_R's flags (1: accounts, 2: the server emails FN codes)
     uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
     std::vector<uint8_t> ask_fields, answer;
@@ -1339,6 +1341,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         const int len = std::min<int>(p[43], n - 44);
         online.name.assign((const char*)p + 44, len);
         online.classic = n > 44 + len ? p[44 + len] : 0;  // the owner's classic loading seconds (older servers: none)
+        online.flags2 = n > 45 + len ? p[45 + len] : 1;
         std::memcpy(sealing.server_pub, p + 11, 32);
         sealing.server = online.server;
         sealing.ready = crypto::SharedKey(sealing.key, sealing.secret, sealing.pub, sealing.server_pub);
@@ -1520,6 +1523,10 @@ int OnlineFlags() {
 int OnlineClassic() {
     std::lock_guard<std::mutex> hold(online_lock);
     return online.classic;
+}
+int OnlineFlags2() {
+    std::lock_guard<std::mutex> hold(online_lock);
+    return online.flags2;
 }
 // text onto the clipboard (an FN code an admin passes on); false where there is no clipboard to use
 bool CopyText(const std::string& text) {
