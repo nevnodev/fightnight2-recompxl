@@ -266,9 +266,8 @@ void MenuLayerStep(X86Context& ctx) {
     if (!g_press.exchange(false)) return;
     const Row& r = kTitle[sel];
     LOGR("fn2: own menus: %s", r.say);
-    // a row that changes the screen plays the game's own "forward" whoosh, as its title rows do; ours (a menu or a
-    // question over the title) its confirm
-    MenuAskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", r.fn ? "id=forward" : "id=confirm"});
+    // the game's own "forward" whoosh, as its title rows play; the quit question its confirm
+    MenuAskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", sel == kQuit ? "id=confirm" : "id=forward"});
     g_on = false;
     g_left = 0;
     if (sel == kNetplay) {
