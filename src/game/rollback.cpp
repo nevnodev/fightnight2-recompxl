@@ -616,6 +616,7 @@ struct NetRing {
     std::map<uint32_t, std::shared_ptr<d3d::HostState>> d3d;  // frame -> the D3D layer's own state
     std::map<uint32_t, std::shared_ptr<dsound::HostState>> snd;  // frame -> the sound layer's
     std::map<uint32_t, std::vector<std::pair<std::weak_ptr<kernel::Object>, uint64_t>>> files;  // -> file positions
+    std::map<uint32_t, kernel::HandleTable> handles;  // -> the handle table
     std::map<uint32_t, std::vector<kernel::ObjectState>> objs;  // -> events', semaphores', mutants' states
     bool holding = false;
 } nr;
@@ -701,11 +702,14 @@ bool NetBoundary(X86Context& ctx, uint32_t frame) {
     while (nr.files.size() > kNetRing - 2) nr.files.erase(nr.files.begin());
     nr.objs.erase(nr.objs.lower_bound(frame), nr.objs.end());
     while (nr.objs.size() > kNetRing - 2) nr.objs.erase(nr.objs.begin());
+    nr.handles.erase(nr.handles.lower_bound(frame), nr.handles.end());
+    while (nr.handles.size() > kNetRing - 2) nr.handles.erase(nr.handles.begin());
     if (ok) {
         nr.d3d[frame] = d3d::SaveHostState();
         nr.snd[frame] = dsound::SaveHostState();
         nr.files[frame] = kernel::SaveFilePositions();
         if (!std::getenv("FN2_RB_NOOBJ")) nr.objs[frame] = kernel::SaveObjectStates();
+        if (!std::getenv("FN2_RB_NOHANDLES")) nr.handles[frame] = kernel::SaveHandles();
         nr.regs[frame] = ctx, nr.held[frame] = Sorted(h);
         auto& o = nr.others[frame];
         for (auto& t : nr.held[frame]) o.push_back(*t.ctx);
@@ -766,6 +770,16 @@ bool NetRewind(X86Context& ctx, uint32_t now, uint32_t to) {
     if (auto d = nr.snd.find(to); d != nr.snd.end()) dsound::RestoreHostState(*d->second);
     if (auto d = nr.files.find(to); d != nr.files.end()) kernel::RestoreFilePositions(d->second);
     if (auto d = nr.objs.find(to); d != nr.objs.end()) kernel::RestoreObjectStates(d->second);
+    if (auto d = nr.handles.find(to); d != nr.handles.end()) {
+        static int told = 0;
+        auto cur = kernel::SaveHandles();
+        if (told < 30 && (cur.next != d->second.next || cur.table->size() != d->second.table->size())) {
+            told++;
+            LOGR("rb: frame %u: handles then %zu next %X, now %zu next %X", to, d->second.table->size(), d->second.next,
+                 cur.table->size(), cur.next);
+        }
+        kernel::RestoreHandles(d->second);
+    }
     // the held threads' registers as they were then: a thread at the same wait may be at another turn of its loop
     if (auto o = nr.others.find(to); o != nr.others.end() && o->second.size() == hn->second.size())
         for (size_t i = 0; i < o->second.size(); i++) {
@@ -787,6 +801,7 @@ bool NetRewind(X86Context& ctx, uint32_t now, uint32_t to) {
     nr.snd.erase(nr.snd.upper_bound(to), nr.snd.end());
     nr.files.erase(nr.files.upper_bound(to), nr.files.end());
     nr.objs.erase(nr.objs.upper_bound(to), nr.objs.end());
+    nr.handles.erase(nr.handles.upper_bound(to), nr.handles.end());
     {
         auto sk = RingSkipped();
         std::sort(sk.begin(), sk.end());
