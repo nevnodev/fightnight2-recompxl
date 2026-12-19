@@ -25,6 +25,10 @@
 #include "cpu/x86_context.h"
 
 namespace fn2::rb {
+void WhoFrame(uint32_t frame);  // rbwho.cpp
+bool WhoActive();
+void WhoBegin();
+void WhoEnd(std::vector<uint32_t>& keep, uint32_t lo, uint32_t hi, std::vector<uint32_t>* host_pages = nullptr);
 namespace {
 
 bool On() {
@@ -89,8 +93,12 @@ uint32_t g_frame = 0;
 // page at each, then put the saved state back (pages that differ, other threads' pages left alone) with the
 // registers, so the game runs frames F+1..F+8 again; each replayed frame's pages are compared with the first run's.
 namespace {
+bool Test2On() {
+    static const bool on = std::getenv("FN2_RB_TEST2") != nullptr;
+    return on;
+}
 bool TestOn() {
-    static const bool on = std::getenv("FN2_RB_TEST") != nullptr;
+    static const bool on = std::getenv("FN2_RB_TEST") != nullptr || Test2On();
     return on;
 }
 constexpr uint32_t kSpan = 8;
@@ -226,6 +234,212 @@ void TestFrame(X86Context& ctx, uint32_t frame) {
         }
     }
 }
+
+// Step 4 (FN2_RB_TEST2=1): as step 2, but what is put back is chosen by who wrote it (rbwho.cpp's write probe, two
+// 3-frame watches a cycle): pages another thread wrote, and pages the game thread wrote from inside the sound engine
+// (code kSoundLo..kSoundHi), stay as they are; the rest, the game's own memory, is put back. Sound and streaming carry
+// on as if no rewind happened; the replayed frames are compared on the game's own pages only.
+constexpr uint32_t kSoundLo = 0x0022C000, kSoundHi = 0x00246000;
+struct Test2 {
+    Copy saved;
+    std::vector<uint32_t> keep;  // sorted
+    std::vector<uint32_t> host;  // pages only host threads (GPU, audio) write, sorted: never put back
+    std::vector<kernel::Held> held;  // FN2_RB_HOLD: the other guest threads' waits at F
+    X86Context regs{};
+    std::vector<std::vector<uint64_t>> first;
+    std::vector<uint32_t> first_regs[kSpan + 1];
+    std::vector<std::vector<uint8_t>> first_bytes;  // the first run's F+1 pages, to show what differs
+    uint32_t base = 0;
+    uint32_t clock[2] = {};  // the frame clock (0x39D270, 0x39D274), whose page the sound thread shares
+    bool replay = false;
+    int runs = 0, matched = 0;
+} t2;
+bool Kept(uint32_t va) { return std::binary_search(t2.keep.begin(), t2.keep.end(), va); }
+bool HostPage(uint32_t va) { return std::binary_search(t2.host.begin(), t2.host.end(), va); }
+// FN2_RB_HOLD=1: every other guest thread held at a kernel wait both when the state is saved and when it is put back,
+// at the same waits, so all the guest's memory (theirs too) goes back together; only the host threads' pages stay
+bool Hold() {
+    static const bool on = std::getenv("FN2_RB_HOLD") != nullptr;
+    return on;
+}
+std::string HeldText(const std::vector<kernel::Held>& h) {
+    std::string s;
+    for (auto& x : h) {
+        char b[48];
+        std::snprintf(b, sizeof b, " %X@%08X>%08X", x.id, x.esp, x.ret);
+        s += b;
+    }
+    return s;
+}
+std::vector<uint64_t> HashOwn() {
+    std::vector<uint64_t> h(t2.saved.va.size());
+    for (size_t i = 0; i < h.size(); i++) h[i] = Kept(t2.saved.va[i]) ? 0 : PageHash(kernel::HostPtr(t2.saved.va[i]));
+    return h;
+}
+void Test2Frame(X86Context& ctx, uint32_t frame) {
+    const uint32_t k = frame % 300;
+    if (!t2.replay && k >= 20 && k < 90 && k % 10 == 0) {
+        WhoBegin();
+    } else if (!t2.replay && k >= 20 && k < 90 && k % 10 == 3) {
+        const size_t was = t2.keep.size();
+        WhoEnd(t2.keep, kSoundLo, kSoundHi, &t2.host);
+        // the heaps: kept pages closer than kGap pages are one block of the other threads' heap, the gap with them
+        constexpr uint32_t kGap = 16;
+        std::vector<uint32_t> filled;
+        for (size_t i = 0; i < t2.keep.size(); i++) {
+            filled.push_back(t2.keep[i]);
+            if (i + 1 < t2.keep.size() && t2.keep[i] >= 0x80000000u && t2.keep[i + 1] - t2.keep[i] <= kGap * mem::kPage)
+                for (uint32_t p = t2.keep[i] + mem::kPage; p < t2.keep[i + 1]; p += mem::kPage) filled.push_back(p);
+        }
+        t2.keep.swap(filled);
+        LOGR("rb2: watch: %zu pages left alone (%zu new): %s", t2.keep.size(), t2.keep.size() - was, Ranges(t2.keep).c_str());
+    } else if (!t2.replay && k == 100) {
+        const auto h0 = std::chrono::steady_clock::now();
+        if (Hold() && !kernel::HoldOthers(300, t2.held)) {
+            LOGR("rb2: frame %u: the other threads are not all at a wait: no save this cycle", frame);
+            return;
+        }
+        t2.saved.Take();
+        if (Hold()) {
+            kernel::ReleaseOthers();
+            LOGR("rb2: saved at frame %u with %zu threads held (hold, copy, let go: %.2f ms):%s", frame, t2.held.size(),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - h0).count(),
+                 HeldText(t2.held).c_str());
+        }
+        t2.clock[0] = kernel::R32(0x39D270), t2.clock[1] = kernel::R32(0x39D274);
+        t2.regs = ctx;
+        t2.base = frame;
+        t2.first.assign(1, HashOwn());
+        t2.first_regs[0] = Regs(ctx);
+    } else if (t2.base && frame > t2.base && frame <= t2.base + kSpan) {
+        const uint32_t j = frame - t2.base;
+        std::vector<uint64_t> h = HashOwn();
+        if (!t2.replay) {
+            if (j == 1) {
+                t2.first_bytes.assign(t2.saved.va.size(), {});
+                for (size_t i = 0; i < h.size(); i++)
+                    if (!Kept(t2.saved.va[i])) {
+                        const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(t2.saved.va[i]));
+                        t2.first_bytes[i].assign(p, p + mem::kPage);
+                    }
+            }
+            t2.first.push_back(std::move(h));
+            t2.first_regs[j] = Regs(ctx);
+            if (j == kSpan) {
+                const auto t0 = std::chrono::steady_clock::now();
+                if (Hold()) {
+                    std::vector<kernel::Held> now;
+                    bool same = kernel::HoldOthers(300, now);
+                    if (same) {
+                        auto key = [](std::vector<kernel::Held> v) {
+                            std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.id < b.id; });
+                            return v;
+                        };
+                        auto a = key(t2.held), b = key(now);
+                        same = a.size() == b.size();
+                        for (size_t i = 0; same && i < a.size(); i++)
+                            same = a[i].id == b[i].id && a[i].esp == b[i].esp && a[i].ret == b[i].ret;
+                        if (!same) {
+                            kernel::ReleaseOthers();
+                            LOGR("rb2: frame %u: the threads wait elsewhere than at F: no rewind. now:%s", frame,
+                                 HeldText(now).c_str());
+                        }
+                    } else {
+                        LOGR("rb2: frame %u: the other threads are not all at a wait: no rewind", frame);
+                    }
+                    if (!same) {
+                        t2.base = 0;
+                        return;
+                    }
+                }
+                int copied = 0, locks = 0;
+                for (size_t i = 0; i < t2.saved.va.size(); i++) {
+                    const uint32_t va = t2.saved.va[i];
+                    if (Hold() ? HostPage(va) : Kept(va)) continue;
+                    uint8_t* now = static_cast<uint8_t*>(kernel::HostPtr(va));
+                    const uint8_t* was = &t2.saved.bytes[i * mem::kPage];
+                    if (!std::memcmp(now, was, mem::kPage)) continue;
+                    copied++;
+                    uint32_t* nw = reinterpret_cast<uint32_t*>(now);
+                    const uint32_t* ww = reinterpret_cast<const uint32_t*>(was);
+                    std::bitset<1024> keep;
+                    for (int w = 0; w + 3 < 1024; w++) {
+                        const uint32_t self = va + uint32_t(w) * 4 + 8;
+                        if ((nw[w + 2] == self && nw[w + 3] == self) || (ww[w + 2] == self && ww[w + 3] == self)) {
+                            for (int q = w; q < std::min(w + 7, 1024); q++) keep.set(q);
+                            locks++;
+                        }
+                    }
+                    for (int w = 0; w < 1024; w++)
+                        if (!keep[w]) nw[w] = ww[w];
+                }
+                kernel::W32(0x39D270, t2.clock[0]), kernel::W32(0x39D274, t2.clock[1]);
+                void* host = ctx.host;
+                const uint32_t th = ctx.thread_handle;
+                ctx = t2.regs;
+                ctx.host = host, ctx.thread_handle = th;
+                if (Hold()) kernel::ReleaseOthers();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                LOGR("rb2: frame %u: rewound %u frames, %d pages put back in %.2f ms (%d locks left alone)", frame, kSpan,
+                     copied, ms, locks);
+                t2.replay = true;
+                g_frame = t2.base;
+            }
+        } else {
+            int apart = 0;
+            std::string where;
+            for (size_t i = 0; i < h.size(); i++)
+                if (h[i] != t2.first[j][i]) {
+                    if (apart++ < 16) {
+                        char b[64];
+                        int words = 0, firstw = -1;
+                        if (j == 1 && !t2.first_bytes[i].empty()) {
+                            const uint32_t* a = reinterpret_cast<const uint32_t*>(t2.first_bytes[i].data());
+                            const uint32_t* c = static_cast<const uint32_t*>(kernel::HostPtr(t2.saved.va[i]));
+                            for (int w = 0; w < 1024; w++)
+                                if (a[w] != c[w]) words++, firstw = firstw < 0 ? w : firstw;
+                        }
+                        if (j == 1)
+                            std::snprintf(b, sizeof b, " %08X(%d words from +%X)", t2.saved.va[i], words, firstw * 4);
+                        else
+                            std::snprintf(b, sizeof b, " %08X", t2.saved.va[i]);
+                        where += b;
+                    }
+                }
+            if (j == 1 || j == kSpan) {  // the words that differ, first run -> replay, on the first 6 pages
+                int shown = 0;
+                for (size_t i = 0; i < h.size() && shown < 6; i++) {
+                    if (h[i] == t2.first[j][i] || t2.first_bytes[i].empty() || j != 1) continue;
+                    shown++;
+                    const uint32_t* a = reinterpret_cast<const uint32_t*>(t2.first_bytes[i].data());
+                    const uint32_t* c = static_cast<const uint32_t*>(kernel::HostPtr(t2.saved.va[i]));
+                    const uint32_t* f = reinterpret_cast<const uint32_t*>(&t2.saved.bytes[i * mem::kPage]);
+                    std::string w;
+                    int n = 0;
+                    for (int q = 0; q < 1024 && n < 12; q++)
+                        if (a[q] != c[q]) {
+                            char b[64];
+                            std::snprintf(b, sizeof b, " +%03X:%08X(F %08X)->%08X", q * 4, a[q], f[q], c[q]);
+                            w += b;
+                            n++;
+                        }
+                    LOGR("rb2:   %08X%s", t2.saved.va[i], w.c_str());
+                }
+            }
+            const bool regs_same = Regs(ctx) == t2.first_regs[j];
+            LOGR("rb2: replayed F+%u: %d of the game's pages differ%s%s", j, apart, where.c_str(),
+                 regs_same ? "" : ", registers differ");
+            if (j == kSpan) {
+                t2.runs++;
+                t2.matched += apart == 0 && regs_same;
+                LOGR("rb2: cycle %d %s (%d of %d matched)", t2.runs, apart == 0 && regs_same ? "MATCH" : "APART", t2.matched,
+                     t2.runs);
+                t2.replay = false;
+                t2.base = 0;
+            }
+        }
+    }
+}
 }  // namespace
 
 // in a fight only: boot and loads wait on the clock with no pad updates running
@@ -234,11 +448,17 @@ bool FrameClock() { return TestOn() && kernel::R32(0x37DE1C) != 0; }
 // the fight's pad update (netplay.cpp's hooks of 0x935A0 and 0x231940), before the game's own
 void FightFrame(X86Context& ctx, int poller) {
     const uint32_t guest_esp = ctx.esp;
+    if (WhoActive()) {
+        static uint32_t who_frame = 0;
+        if (kernel::R32(0x37DE1C) != 0 && poller == 1) WhoFrame(++who_frame);
+        return;
+    }
     if (TestOn()) {
         if (FrameClock()) {
             kernel::W32(0x39D270, kernel::R32(0x39D270) + 2);
             kernel::W32(0x39D274, kernel::R32(0x39D274) + 2);
-            TestFrame(ctx, ++g_frame);
+            if (Test2On()) Test2Frame(ctx, ++g_frame);
+            else TestFrame(ctx, ++g_frame);
         }
         return;
     }
