@@ -287,6 +287,14 @@ def main():
         assert st[22] == 5 and st[23:28] == b"NevEd", st
         st = g.recv(6)
         assert st[23:26] == b"Sam", st
+        # a private fight: not in the join list, joined by its code
+        st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 5]), 3658) + s8("HARD HITS") + bytes([1]), 4)
+        private = st[5:9]
+        st = g3.ask(0x18, struct.pack("<IB", 2, 0), 0x19)
+        assert st[6] == 0, st
+        st = g3.ask(5, struct.pack("<I4s4sH", 2, private, bytes([192, 168, 1, 6]), 3658), 6)
+        assert st[22] == 5 and st[23:28] == b"NevEd", st
+        g.recv(6)
         # banned: no sign-in
         subprocess.run([sys.executable, os.path.join(HERE, "fn2_server.py"), "--state", state, "account", "ban",
                         "sam@example.com"], check=True, capture_output=True, env=env)

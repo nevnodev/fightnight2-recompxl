@@ -417,7 +417,7 @@ bool CopyText(const std::string& text);
 std::string PasteText();
 bool OnlineAsk(const std::string& server, uint8_t type, const std::vector<uint8_t>& fields);
 int OnlineAnswer(std::vector<uint8_t>& answer, std::string& why);
-bool OnlineHost(const std::string& server, const std::string& rules);
+bool OnlineHost(const std::string& server, const std::string& rules, bool priv = false);
 uint32_t OnlineBuild();
 bool OnlineJoin(const std::string& server, const std::string& invite, const std::string& code);
 int OnlineState(std::string& name, int& players, std::string& code, std::string& why);
@@ -454,6 +454,7 @@ bool g_kb_failed = false;              // it never loaded: the entries' own popu
 bool KbOn() { return !g_kb_failed && !std::getenv("FN2_NO_VKB"); }
 bool g_chosen = false;     // a button (or B) came before this goPlayOnline; without one, the sixth row did
 std::string g_address;     // this PC's addresses, while hosting
+bool g_private = false;    // HOST A PRIVATE FIGHT: not in the join list, joined by its code
 bool g_online = false;     // HOST chose online: the rules screen's START hosts on the server
 struct Server { std::string address, name, invite, email, pass, key; };  // invite: protocol 2's, unused
 std::vector<Server> g_servers;  // servers.txt
@@ -492,7 +493,7 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 // real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
-    UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo
+    UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode
 };
 struct Row {
     std::string text;  // drawn (a tape holds about 20 letters)
@@ -782,7 +783,10 @@ std::string MenuRows(Pop p) {
         say = "Play on your network.";
     } else if (p == Pop::Online) {
         g_menu_title = Upper(g_server_name.empty() ? g_server_addr : g_server_name);
-        g_menu_rows = {{"HOST A FIGHT", Act::Host}, {"JOIN A FIGHT", Act::Join}};
+        g_menu_rows = {{"HOST A FIGHT", Act::Host},
+                       {"HOST PRIVATE", Act::HostPrivate, 0, "HOST A PRIVATE FIGHT, JOINED BY ITS CODE"},
+                       {"JOIN A FIGHT", Act::Join},
+                       {"JOIN BY CODE", Act::JoinCode, 0, "JOIN A PRIVATE FIGHT BY ITS CODE"}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
         if (std::getenv("FN2_MENU_ROWS"))  // testing: as many rows as the menu draws
             while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
@@ -875,16 +879,19 @@ Pop MenuPick(int row) {
     case Act::Online: return Pop::Servers;
     case Act::Lan: return Pop::Lan;
     case Act::LanHost:
-        g_online = false;
+        g_online = g_private = false;
         LanRulesHost();  // the rules screen: hosting starts there and the host waits on it
         return Pop::None;
     case Act::LanJoin: return net::LanJoin() ? Pop::WaitJoin : Pop::None;
     case Act::Host:
+    case Act::HostPrivate:
         net::OnlineStop();
         g_online = true;
+        g_private = r.act == Act::HostPrivate;
         LanRulesHost();  // the rules screen: hosting on the server starts there and the host waits on it
         return Pop::None;
     case Act::Join: net::OnlineStop(); return AskList(0);
+    case Act::JoinCode: net::OnlineStop(); g_entry.clear(); return Pop::EnterCode;
     case Act::Admin: return Pop::Admin;
     case Act::Players: return AskPlayers(0);
     case Act::Server: return Pop::ServerSet;
@@ -2315,11 +2322,11 @@ void LanRulesHostStart() {
     g_rules_hosting = g_rules_listed = false;
     if (g_online) {
         g_code.clear();
-        if (!net::OnlineHost(g_server_addr, LanRulesText())) {
+        if (!net::OnlineHost(g_server_addr, LanRulesText(), g_private)) {
             Speak("Online play could not start.");
             return;
         }
-        Speak("Hosting. Sending your fight to the server.");
+        Speak(g_private ? "Hosting a private fight. Asking the server for its code." : "Hosting. Sending your fight to the server.");
     } else {
         if (!net::LanHost(g_address)) {
             Speak("LAN play could not start: the network port is in use.");
@@ -2343,7 +2350,14 @@ void LanRulesHostTick() {
         g_rules_hosting = false;
     } else if (!code.empty() && code != g_code) {
         g_code = code;
-        if (!g_rules_listed) Speak("Your fight is in the server's join list. Waiting for someone to join.");
+        if (g_private) {  // said again if the server gives a new one; copied for pasting into a message
+            const bool copied = net::CopyText(code);
+            Speak(("Your private fight's code is " + Spelled(code) + "." + (copied ? " It is copied, ready to paste." : "") +
+                   " Give it to the player you want to fight. Waiting for them to join.")
+                      .c_str());
+        } else if (!g_rules_listed) {
+            Speak("Your fight is in the server's join list. Waiting for someone to join.");
+        }
         g_rules_listed = true;
     }
 }

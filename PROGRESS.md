@@ -22,6 +22,19 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Private fights: off the join list, joined by their code
+- Server: HOST may end with a flags byte after the rules (1: private); a private lobby is never in LIST, and JOIN
+  by its four-letter code works as before. Older games send no byte (public). test_server.py: a private fight is
+  hosted, the join list is empty, the code joins it (ALL OK).
+- Game: the server menu has HOST A FIGHT, HOST PRIVATE, JOIN A FIGHT, JOIN BY CODE. HOST PRIVATE opens the rules
+  screen like HOST and the reader says the code letter by letter once the server gives it; it is copied to the
+  clipboard for pasting into a message. JOIN BY CODE opens the on-screen keyboard for the four letters (lower case
+  is taken).
+- Evidence: two copies against a local nickname-only server: HostTest hosted privately (code YRDE said and copied),
+  JoinTest's JOIN A FIGHT said no fights are waiting, JOIN BY CODE with "yrde" joined; both went from the rules
+  screen / title to the corner select, rules said on both.
+- Next: the live server update (passwords required), then smooth 60.
+
 ### 2026-12-19 - The host waits on the fight rules screen; A there no longer leaves it
 - NevEd: A or Enter on the host's rules screen took you back out of it; it should play the not-allowed sound, and
   the rules screen is where the host waits for someone to join.

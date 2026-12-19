@@ -45,6 +45,7 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   EMAIL_R ends with a byte: 1 the account has a password. INFO3_R's flags: 1 accounts, 2 emails, 4 passwords,
   8 passwords required, 16 nicknames only (no accounts), 32 no new accounts from the game.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
+                    then an optional flags byte: 1 private (never in LIST; joined by its code)
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
   8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
@@ -209,6 +210,7 @@ class Lobby:
         self.seen_first = time.monotonic()
         self.gkey = gkey  # protocol 3: the host's game key (its answers are sealed)
         self.rules = ""   # protocol 3: the host's rules, said in the join list
+        self.private = False  # left out of the join list: joined by its code only
         self.seen = time.monotonic()
         self.session = None
 
@@ -345,7 +347,11 @@ class Server(asyncio.DatagramProtocol):
 
     def on_host(self, body, addr, gkey=None):
         nonce, build, lip, lport = struct.unpack_from("<II4sH", body)
-        rules = get_str(body, 14)[0][:120] if gkey and len(body) > 14 else ""
+        rules, private = "", False
+        if gkey and len(body) > 14:
+            rules, at = get_str(body, 14)
+            rules = rules[:120]
+            private = len(body) > at and bool(body[at] & 1)  # a flags byte after the rules (older games send none)
         lobby = self.by_host.get(addr)
         if lobby and lobby.nonce == nonce:
             lobby.seen = time.monotonic()
@@ -363,10 +369,11 @@ class Server(asyncio.DatagramProtocol):
             while code in self.lobbies:
                 code = "".join(secrets.choice(CODE_LETTERS) for _ in range(4))
             lobby = Lobby(code, addr, nonce, build, (lip, lport), gkey)
-            lobby.rules = rules
+            lobby.rules, lobby.private = rules, private
             self.lobbies[code] = lobby
             self.by_host[addr] = lobby
-            logging.info("lobby %s hosted by %s %s:%d", code, gkey.nick if gkey else "", *addr)
+            logging.info("%s %s hosted by %s %s:%d", "private lobby" if private else "lobby", code,
+                         gkey.nick if gkey else "", *addr)
         self.hosted(lobby, addr)
 
     def on_join(self, body, addr, gkey=None):
@@ -478,7 +485,7 @@ class Server(asyncio.DatagramProtocol):
         """the fights waiting (protocol 3, this build), oldest first, as many as fit from the first asked for"""
         build, first = struct.unpack_from("<IB", body)
         waiting = sorted((l for l in self.lobbies.values() if l.gkey and not l.session and l.build == build
-                          and l.gkey is not gkey), key=lambda l: l.seen_first)
+                          and l.gkey is not gkey and not l.private), key=lambda l: l.seen_first)
         out, count = b"", 0
         for lobby in waiting[first:]:
             entry = lobby.code.encode() + put_str(lobby.gkey.nick, 40) + put_str(lobby.rules, 120)

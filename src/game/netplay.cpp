@@ -1111,6 +1111,7 @@ struct Online {
     std::string pinned;        // the server's key as saved (hex; empty: none yet)
     std::string peer_nick;     // protocol 3: the other player's nickname
     std::string rules;         // protocol 3: the host's rules, for the server's join list
+    bool priv = false;         // a private fight: left out of the join list, joined by its code
     int flags = 0;             // INFO3_R's flags (1: accounts, 2: the server emails FN codes)
     uint8_t ask_type = 0;      // the account request out (kAsk), its fields, and its answer
     std::vector<uint8_t> ask_fields, answer;
@@ -1320,6 +1321,7 @@ std::vector<uint8_t> HostBody() {
         const size_t n = std::min<size_t>(online.rules.size(), 120);
         b.push_back(uint8_t(n));
         b.insert(b.end(), online.rules.begin(), online.rules.begin() + n);
+        b.push_back(online.priv ? 1 : 0);  // flags (a server before private fights ignores the byte)
     }
     return b;
 }
@@ -1487,10 +1489,11 @@ std::string OnlinePeerNick() {
     return online.peer_nick;
 }
 // rules: what the join list says about this fight (protocol 3)
-bool OnlineHost(const std::string& server, const std::string& rules) {
+bool OnlineHost(const std::string& server, const std::string& rules, bool priv) {
     if (!OnlineStart(server, "", Online::kHost, 1)) return false;
     std::lock_guard<std::mutex> hold(online_lock);
     online.rules = rules;
+    online.priv = priv;
     return true;
 }
 uint32_t OnlineBuild() { return kLanVersion; }
