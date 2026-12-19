@@ -22,6 +22,19 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Backups: the launcher's backups folder, server backups; updates optional
+- NevEd: updates optional, a backups folder that holds them all (deletable whole), server backups; GitHub later.
+- Launcher (sdk): before an update replaces the game, play\hdd*, root .toml files, servers.txt, save_folder.txt,
+  device_id.txt and the save_folder.txt folder are copied into <short>\backups\<date> (before <version>). New
+  launcher.json "check_updates" (default on; a fresh install still checks: it needs the feed's package) and Look now.
+  Updates were already never automatic (Update / Later). Tested: update to 2026.12.19c made backups\2026-12-19 0509;
+  with checks off the log says so and nothing is fetched.
+- Server: fn2_backup.py + fn2-backup.timer (daily 04:30 UTC): accounts.db via sqlite's backup API, invites, pages,
+  key, /etc settings into /var/backups/fn2-server, 14 kept. Live: first backup made, its accounts match the live db.
+- Feed 2026.12.19c live (this launcher); friends zip remade.
+- Later (NevEd): after the next release, the launcher takes updates from GitHub releases (it already can: a release
+  launcher with no FightNight2-updates.txt uses GitHub's latest release).
+
 ### 2026-12-19 - Open-ended builds: launcher updates from the server, server pages, save_folder.txt
 - NevEd: builds for friends should take whatever is added to the server later without new copies by hand.
 - Launcher (sdk 8fd30ba, branch update-feed): FightNight2-updates.txt beside it names a web folder and a public key;
