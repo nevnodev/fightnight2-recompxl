@@ -22,6 +22,15 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Smooth motion in the menus: a setting to try (smooth_menus, off)
+- The in-between frames (sdk gpu/interp.cpp) already blend at any point between steps, by the time since the step was
+  presented, up to the frame cap; this game turns them on in a fight only (SmoothNow). New setting smooth_menus
+  (Settings: "Smooth motion in the menus", or FN2_SMOOTH_MENUS=1) turns them on in the front end too.
+- Evidence (test copy, minimized, so no frames past one a step): menus at 50 steps a second, every step matched and
+  blended (500 of 500 in 10 s), skinned draws matched (623 unmatched of 26,677), no camera-cut holds; off, no
+  in-between frames in the menus. Not judged by eye: the copy runs minimized while NevEd is away.
+- Next: NevEd tries it with a frame cap of 100 or more (the title's boxers, panel slides, the pointer).
+
 ### 2026-12-19 - Private fights: off the join list, joined by their code
 - Server: HOST may end with a flags byte after the rules (1: private); a private lobby is never in LIST, and JOIN
   by its four-letter code works as before. Older games send no byte (public). test_server.py: a private fight is

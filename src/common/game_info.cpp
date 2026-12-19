@@ -26,6 +26,7 @@ void MenuLayerFonts();  // src/game/menu_layer.cpp: their font, from the disc
 bool FrameHeld();                                        // src/game/ultrawide.cpp
 float FrameShape(float chosen);                          // src/game/ultrawide.cpp
 bool smooth_motion = true;                               // the setting
+bool smooth_menus = false;                               // the setting: in-between frames in the menus too (trial)
 bool skip_intro = false;                                 // the setting (src/game/movies.cpp)
 extern bool hide_hud;                                    // src/game/hud.cpp
 extern bool unlock_all;                                  // src/game/unlock.cpp
@@ -67,7 +68,8 @@ int RopeTransform(uint64_t program) { return program == kStaplesRopeProgram ? 18
 
 // the fight steps 25 times a second (a present every second 50 Hz vertical blank): frames in between up to the frame cap,
 // in a fight only (the front end's APT menus stay as drawn)
-bool SmoothNow() { return smooth_motion && InFight(); }
+// and with smooth_menus the front end too (a trial: its moving parts blend as the fight's do)
+bool SmoothNow() { return smooth_motion && (smooth_menus || InFight()); }
 
 namespace {
 constexpr uint16_t kMouseRight = 0x02, kBackspace = 0x08, kTab = 0x09, kEnter = 0x0D, kEscape = 0x1B,
@@ -117,6 +119,7 @@ void Init() {
     if (const char* e = std::getenv("FN2_UNLOCK_ALL"); e && *e) unlock_all = *e == '1';
     if (unlock_all) LOGR("fn2: everything unlocked (unlock_all)");
     if (const char* e = std::getenv("FN2_SMOOTH_MOTION"); e && *e) smooth_motion = *e == '1';
+    if (const char* e = std::getenv("FN2_SMOOTH_MENUS"); e && *e) smooth_menus = *e == '1';
     if (hide_hud) LOGR("fn2: the HUD is hidden (hide_hud)");
     if (const char* e = std::getenv("FN2_MODERN_BUTTONS"); e && *e) {
         modern_buttons = *e == '1';
@@ -156,6 +159,9 @@ const app::GameInfo app::kGame = {
          "In a fight, frames in between the game's own (it moves 50 times a second) up to the frame cap; the game's speed "
          "is unchanged. Needs a frame cap above 50 to show: 100 or more (on a 280 Hz screen, 140 or 280). Off, the fight "
          "is shown as the game draws it."},
+        {"smooth_menus", &fn2::smooth_menus, nullptr, "Smooth motion in the menus",
+         "A trial: the in-between frames of Smooth motion in the menus too (the boxers and camera behind them, sliding "
+         "panels). Needs Smooth motion on. Off, the menus are shown as the game draws them."},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
