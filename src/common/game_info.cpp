@@ -13,6 +13,9 @@ void Init();  // src/game/access.cpp
 }
 
 namespace fn2 {
+#ifdef __APPLE__
+void MacUpdateCheck();  // src/game/update_mac.cpp
+#endif
 void TestPad(int port, input::Pad& pad);                 // test_pad.cpp: FN2_PAD_FILE
 bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
 extern bool modern_buttons;                              // buttons.cpp
@@ -129,6 +132,9 @@ void Init() {
     StartBootWatch();
 #endif
     access::Init();  // the built-in screen reader (src/game/access.cpp)
+#ifdef __APPLE__
+    MacUpdateCheck();  // the update feed, when FightNight2-updates.txt names one (src/game/update_mac.cpp)
+#endif
 }
 }  // namespace
 }  // namespace fn2
