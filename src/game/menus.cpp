@@ -1215,7 +1215,11 @@ Pop Answered(const std::vector<uint8_t>& a) {
             if (!g_again) Speak(("Welcome back, " + g_nick + ".").c_str());
             g_again = false;
             g_entry.clear();
-            return g_has_pw && ServerFlags() & kfPasswords ? Pop::EnterPw : Pop::EnterFn;
+            if (g_has_pw && ServerFlags() & kfPasswords) return Pop::EnterPw;
+            // a server that wants passwords and an account without one yet (moving over from FN codes): a code by
+            // email, then a password, never an FN code
+            if (ServerFlags() & kfPasswordsOnly) return StartPassword();
+            return Pop::EnterFn;
         }
         g_again = false;
         if (st == kNoAccount && ServerFlags() & kfClosed)
@@ -1739,7 +1743,9 @@ void LanButton(int button) {
         }
         break;
     case Pop::LostCode:
-        if (button == 0 && ServerFlags() & 2) {
+        if (button == 0 && ServerFlags() & kfPasswords && ServerFlags() & kfEmails) {
+            g_next = StartPassword();  // a server with passwords: the emailed one-time code, then a new password
+        } else if (button == 0 && ServerFlags() & 2) {
             std::vector<uint8_t> f;
             PutStr(f, g_email);
             g_next = StartAsk(Ask::NewCode, 0x14, f);
