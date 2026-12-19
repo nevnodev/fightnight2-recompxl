@@ -1588,6 +1588,10 @@ void OnlineTypeTest(const std::string& text) {
 // menu screen (back)
 void LanButton(int button) {
     if (Screen() != "MAINMENU") return;
+    if (g_kb == Kb::Shown) {  // the keyboard's own Enter or A also reached the popup under it: the keyboard's close
+        LOGR("fn2: menus: button %d under the on-screen keyboard: its close answers", button);  // (KbTick) answers
+        return;
+    }
     LOGR("fn2: menus: button %d on %d (menu %d, back %d)", button, int(g_up), int(g_menu_shown), int(g_back.load()));
     if (button == 1 && std::chrono::steady_clock::now() - g_backed < std::chrono::milliseconds(600)) {
         g_swallow = true;
