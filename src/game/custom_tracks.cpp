@@ -350,6 +350,51 @@ Pcm Cut(const Pcm& pcm, double seconds, double fade) {
     return out;
 }
 
+// The disc's entrance cuts (intro.big) carry an arena's reverb in their audio, the full songs (music.big) none: a
+// cut matches its song at 0.48-0.55 correlation (0.5 s windows), the direct sound ~26 ms late (2026-12-19, Fabolous
+// and Shells). A custom entrance gets the same: an 8-line feedback delay network (Hadamard), 2.5 s to fade 60 dB,
+// after a 26 ms pre-delay, mixed 0.5 dry and 0.8 wet, which measures 0.50 and 0.59 on those songs by the same test.
+void ArenaReverb(std::vector<int16_t>& lr, uint32_t rate) {
+    constexpr double kRt60 = 2.5, kDry = 0.5, kWet = 0.8;
+    const size_t n = lr.size() / 2;
+    const double ms[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 61.9, 71.7, 83.9};
+    size_t len[8], pos[8] = {};
+    float g[8], lp[8] = {};
+    std::vector<float> line[8];
+    for (int i = 0; i < 8; i++) {
+        len[i] = std::max<size_t>(1, size_t(ms[i] * rate / 1000));
+        g[i] = float(std::pow(10.0, -3.0 * double(len[i]) / (kRt60 * rate)));
+        line[i].assign(len[i], 0.f);
+    }
+    const size_t pre = size_t(0.026 * rate);
+    std::vector<float> in(n + pre, 0.f);
+    for (size_t i = 0; i < n; i++) in[i + pre] = (lr[2 * i] + lr[2 * i + 1]) * 0.5f;
+    constexpr float kDamp = 0.05f;  // a one-pole lowpass in each line: the highs fade a little sooner
+    for (size_t i = 0; i < n; i++) {
+        float y[8], a[8];
+        for (int k = 0; k < 8; k++) {
+            const float x = line[k][pos[k]];
+            lp[k] = x + kDamp * (lp[k] - x);
+            y[k] = a[k] = lp[k] * g[k];
+        }
+        for (int step = 1; step < 8; step <<= 1)
+            for (int k = 0; k < 8; k += 2 * step)
+                for (int j = k; j < k + step; j++) {
+                    const float p = a[j], q = a[j + step];
+                    a[j] = p + q;
+                    a[j + step] = p - q;
+                }
+        for (int k = 0; k < 8; k++) {
+            line[k][pos[k]] = a[k] * 0.35355339f + in[i] * ((k & 1) ? -0.35f : 0.35f);
+            pos[k] = (pos[k] + 1) % len[k];
+        }
+        const float wl = y[0] - y[2] + y[4] - y[6] + 0.5f * (y[1] + y[5]);
+        const float wr = y[1] - y[3] + y[5] - y[7] + 0.5f * (y[2] + y[6]);
+        lr[2 * i] = Clamp16(int(std::lround(kDry * lr[2 * i] + kWet * wl)));
+        lr[2 * i + 1] = Clamp16(int(std::lround(kDry * lr[2 * i + 1] + kWet * wr)));
+    }
+}
+
 struct Song {
     std::string name;
     fs::path full, load1, load2, entrance;
@@ -470,6 +515,8 @@ void CustomTracksLoad() {
         // the entrance: its own file, or the song's start
         Pcm ent;
         if (s.entrance.empty() || !Decode(s.entrance, ent)) ent = Cut(full, 40.0, 4.0);
+        ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
+        Dump(s.name + ".entrance-built", ent);
         auto entrance = std::make_shared<std::vector<uint8_t>>();
         const std::vector<uint8_t> iorig(intro.begin() + in->offset, intro.begin() + in->offset + in->size);
         if (BuildStream(iorig, ent, *entrance, error)) in->bytes = entrance;

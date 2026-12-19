@@ -38,6 +38,7 @@ reader; see [What this fork adds](#what-this-fork-adds).
 - [Widescreen and the HUD](#widescreen-and-the-hud)
 - [Smooth motion](#smooth-motion)
 - [PC Settings](#pc-settings)
+- [Custom tracks](#custom-tracks)
 - [Achievements](#achievements)
 - [Graphics settings](#graphics-settings)
 - [Controls](#controls)
@@ -168,7 +169,36 @@ The main PC settings are in the game's own menus too, in its style and with the 
 Options) opens the Settings screen with the PC settings in place of the game's: display mode, frame rate cap, edge
 smoothing, vertical sync, smooth motion, aspect ratio and more; A keeps the changes, B leaves them. **X** on the pause
 menu in a fight opens a PC SETTINGS panel with smooth motion, frame rate cap, vertical sync, render scale, MSAA, edge
-smoothing and the frames a second shown.
+smoothing and classic loading screens.
+
+## Custom tracks
+<sup>[(Back to top)](#table-of-contents)</sup>
+
+Your own songs can play in the game in place of its soundtrack: in the menus and EA Trax, on the loading screens before
+a fight, and in the ring entrances. Make a folder named `custom tracks` beside `FightNight2.exe` and put the songs in
+it. Each song is a set of files that share one name:
+
+| File | What it is | Needed |
+| --- | --- | --- |
+| `Name.mp3` | The whole song: the menus and EA Trax play it | Yes |
+| `Name.load1.mp3`, `Name.load2.mp3` | Loading screen loops (the game picks one of the two) | No: the loading screen keeps the game's own loop for that place |
+| `Name.entrance.mp3` | The ring entrance | No: the song's first 40 seconds are used |
+
+- `.flac` and `.wav` work as well as `.mp3`, and the files can use any sample rate.
+- Name a song `Artist - Title.mp3` and the game's now-playing box shows both. Otherwise it shows the file name as the
+  title.
+- The game has nine songs, so up to nine of yours are used, in name order. Each one takes the place of one of the
+  game's songs. The rest of the game's songs still play, and EA Trax can switch any of them off.
+- **Loading loops** repeat for as long as the loading screen is up, so make them seamless: cut them on the beat, and
+  keep the start and end close to silence or matched to each other, or you'll hear a click where they join. About 5 to 10
+  seconds is plenty. MP3s exported by LAME (Audacity, Reaper and most others) loop without a gap.
+- On a PC a fight loads in about a second, so turn on **Classic loading screens** (PC Settings, or the launcher's
+  settings) to keep the loading screen up long enough to hear the loop. An online server's owner can set it for every
+  fight on that server.
+- **Ring entrances** get an arena reverb, as the game's own entrance music has, so leave an `.entrance` file dry.
+
+The songs are converted each time the game starts (a few seconds for a handful of songs). If a file can't be read, the
+log (`logs/fightnight2.log`) says which one and why, and the game's own song stays in its place.
 
 ## Achievements
 <sup>[(Back to top)](#table-of-contents)</sup>
