@@ -17,6 +17,7 @@ namespace fn2 {
 void MacUpdateCheck();  // src/game/update_mac.cpp
 #endif
 void TestPad(int port, input::Pad& pad);                 // test_pad.cpp: FN2_PAD_FILE
+void CustomTracksLoad();                                // custom_tracks.cpp
 bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
 extern bool modern_buttons;                              // buttons.cpp
 bool InFight();                                          // src/game/ultrawide.cpp
@@ -182,7 +183,7 @@ const app::GameInfo app::kGame = {
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it
     .init = fn2::Init,                    // after the settings load, before the window and boot
-    .loaded = nullptr,                    // image in memory, before its entry point runs
+    .loaded = fn2::CustomTracksLoad,      // custom tracks: the songs rebuilt in the game's format before it starts
     .window = [](void*) { fn2::MenuLayerFonts(); },  // the game window is up: our menus' font (menu_layer.cpp)
     .message = fn2::WindowMessage,        // typing on the on-screen keyboard; F9: hide_hud
     .ui = [](double) { fn2::MenuLayerDraw(); fn2::HoverDraw(); },  // ImGui drawing each frame: the menus' pointer (menu_hover.cpp)

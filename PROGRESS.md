@@ -22,6 +22,22 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Custom tracks: the player's own songs in menus, loading screens and ring entrances
+- src/game/custom_tracks.cpp: songs in a "custom tracks" folder beside the exe (Song.mp3, Song.load1/.load2.mp3,
+  optional Song.entrance.mp3; .flac and .wav too) take the places of the game's nine (Fabolous, JaeP, YungWun, ...
+  first: those with two loading loops). Before boot (GameInfo::loaded) music.big and intro.big are rebuilt in memory
+  with the song as an EA SCHl stream (EA-XA v2's uncompressed 0xEE frames, the original entry's PT header with count
+  and rate changed) and <Song>1/2.bnk with the loop in 4-bit EA-XA frames; served through kernel::Disc::Replace (SDK).
+- Music memory: banks load into MEMCLASS_MUSIC, 0x4B000 bytes (0x14A962); a 6.8 s 48 kHz loop (348 KB) failed to load
+  (0x149E10 returned 0). 0x230D40/0x230EA0 hooks make the pool as big as the biggest loop needs (448 KB here).
+- The now-playing box (0x17EB50: artist, title, album) shows the file name ("Artist - Title" splits) and CUSTOM TRACK.
+- MP3 gapless: Media Foundation gives the Info frame and 528 samples less; the song starts at 1152 + LAME delay + 1
+  and runs frames*1152 - delay - padding (Reaper LAME exports: first sound at 1729).
+- Checked (XBE_DSOUND_DUMP, the mix as heard, matched against FN2_CUSTOM_TRACKS_DUMP's decodes): the title plays the
+  custom song sample for sample (correlation 0.99-1.00); the loading screen loads and starts the custom bank, which
+  decodes back to the loop at 37 dB; the walk-in streams the custom entrance from intro.big (with the song forced; Play
+  Now picks entrance songs at random). PC loads last about 1 s, so the loop is barely heard (classic loading screens).
+- Next: Mac decoding (dr_libs or AudioToolbox), folder installs (no disc image), the EA Trax list's names.
 ### 2026-12-19 - Rollback netcode: a five-minute two-copy fight stays identical (host layers rewound with memory)
 
 What changed (FN2_NET_ROLLBACK=1 only; lockstep is untouched):
