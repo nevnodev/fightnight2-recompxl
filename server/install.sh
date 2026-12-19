@@ -10,7 +10,7 @@ python3 -c "import cryptography" 2>/dev/null || { apt-get update && apt-get inst
 id fn2 >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin fn2
 install -d -m 755 /opt/fn2-server
 install -m 755 fn2_server.py /opt/fn2-server/fn2_server.py
-install -m 644 fn2_accounts.py blocked_names.txt /opt/fn2-server/
+install -m 644 fn2_accounts.py fn2_pages.py blocked_names.txt /opt/fn2-server/
 
 # the name and port (other settings in the file are kept)
 touch /etc/fn2-server.env
@@ -24,6 +24,8 @@ chmod 600 /etc/fn2-server-mail.env
 install -m 644 fn2-server.service /etc/systemd/system/fn2-server.service
 systemctl daemon-reload
 systemctl enable fn2-server >/dev/null
+# the files the server hands out over HTTP (fn2_server.py Files): the launcher's update feed goes in www/updates
+install -d -o fn2 -m 755 /var/lib/fn2-server/www /var/lib/fn2-server/www/updates
 systemctl restart fn2-server
 
 # fn2-invite: invite codes, run as the service's user so the server can read the file
@@ -46,6 +48,8 @@ chmod 755 /usr/local/bin/fn2-account
 # the firewall: open the game's UDP port (and keep SSH open) where ufw is in use
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
     ufw allow "$PORT/udp" >/dev/null
+    # files for the game's launcher (its signed update feed, in /var/lib/fn2-server/www/updates) on the same port, TCP
+    ufw allow "$PORT/tcp" >/dev/null
 fi
 echo "fn2-server is running on UDP port $PORT as \"$NAME\". Logs: journalctl -u fn2-server -f"
 echo "Players register in the game (email, nickname, then the FN code emailed to them). Accounts: fn2-account list"

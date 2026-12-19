@@ -35,6 +35,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -430,14 +436,14 @@ namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
                  JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
-                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest };
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
-enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest };
+enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page };
 enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, kEmailSoon, kBadCode, kBanned,
                  kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed, kBadPassword,
                  kNeedUpdate, kPasswordWeak, kRegisterClosed };
 // the server's INFO3_R flags (fn2_server.py): how its players sign in, as its owner chose
-enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, kfClosed = 32 };
+enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, kfClosed = 32, kfPages = 64 };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
 std::atomic<bool> g_back_sfx{false};  // B took a menu back: the game's back sound ("cancel") at the next tick
@@ -493,7 +499,8 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 // real menus (kTitleMenus): screens shown as rows of the title menu instead of the popup
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
-    UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode
+    UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode,
+    More, PageRow
 };
 struct Row {
     std::string text;  // drawn (a tape holds about 20 letters)
@@ -501,6 +508,21 @@ struct Row {
     int arg = 0;       // the server, fight, player or action
     std::string say;   // read when highlighted, if not the text
 };
+// Server pages (protocol 3, PAGE 0x24 -> PAGE_R 0x25, fn2_server.py Pages): menus the server makes, so what a server
+// offers can grow with no new game. A page: a title, what is said as it opens, and up to six rows, each a label, what is
+// said when highlighted, a kind and an argument. Kinds this game knows (kPageKinds tells the server):
+//   0 open the page named by the argument     1 type a line (the row's say is the prompt), sent to that page
+//   2 copy the argument (said first)           3 back                4 a yes/no question (say), yes asks that page
+//   5 update: close the game and open its launcher                   6 show the argument as a message
+// a kind from a newer server that this game doesn't know shows the row's say as a message.
+struct PageRow { std::string label, say, arg; uint8_t kind = 0; };
+std::string g_page_id, g_page_title, g_page_say;
+std::vector<PageRow> g_page_rows;
+std::vector<std::string> g_page_trail;   // the pages opened, for B
+size_t g_page_pick = 0;                  // the row whose entry or question is up
+bool g_page_start = false;               // the page asked for at sign-in ("@start"): empty, on to the server's menu
+constexpr uint32_t kPageKinds = 0x7F;    // kinds 0..6
+std::string g_update_text;               // Pop::UpdateAsk's question
 bool g_menu_shown = false;               // the title menu shows our rows
 Pop g_present = Pop::None;               // to show at the next tick (a real menu, or a popup after one)
 std::atomic<bool> g_netplay_open{false};  // goPlayOnline opens NETPLAY (from GAME MODES), not the quit question
@@ -552,7 +574,8 @@ const char* EntrySet() {
     case Pop::NewPw2: return kPwChars;
     case Pop::EnterOtp: return kDigits;
     case Pop::EnterServerName:
-    case Pop::EnterWelcome: return kTextChars;
+    case Pop::EnterWelcome:
+    case Pop::EnterPage: return kTextChars;
     default: return kAddrChars;
     }
 }
@@ -568,7 +591,8 @@ size_t EntryMax() {
     case Pop::NewPw2: return 64;
     case Pop::EnterOtp: return 6;
     case Pop::EnterServerName: return 40;
-    case Pop::EnterWelcome: return 150;
+    case Pop::EnterWelcome:
+    case Pop::EnterPage: return 150;
     default: return 21;
     }
 }
@@ -717,6 +741,52 @@ Pop AskPlayers(int first) {
     std::vector<uint8_t> f = {uint8_t(first), uint8_t(first >> 8)};
     return StartAsk(Ask::Players, 0x1A, f);
 }
+// the launcher's package this game came from (play\package.stamp, the SDK launcher's), for the server to tell an
+// older one; empty when the game was not installed by a launcher
+std::string PackageStamp() {
+    std::ifstream in(app::ExeDir() / "package.stamp", std::ios::binary);
+    std::string s;
+    std::getline(in, s);
+    return s.size() > 100 ? s.substr(0, 100) : s;
+}
+// PAGE: the page named, what was typed or chosen for it, this game's netplay build, its package, the row kinds it knows
+Pop AskPage(const std::string& id, const std::string& input = "") {
+    std::vector<uint8_t> f;
+    PutStr(f, id);
+    PutStr(f, input);
+    const uint32_t build = net::OnlineBuild();
+    for (int k = 0; k < 4; k++) f.push_back(uint8_t(build >> (8 * k)));
+    PutStr(f, PackageStamp());
+    for (int k = 0; k < 4; k++) f.push_back(uint8_t(kPageKinds >> (8 * k)));
+    LOGR("fn2: online: page \"%s\"%s", id.c_str(), input.empty() ? "" : " (with an answer)");
+    g_page_id = id;
+    return StartAsk(Ask::Page, 0x24, f);
+}
+// the game's launcher, two folders up (the SDK launcher keeps the game in <short>\play beside itself): started, and
+// the game closes so it can update the game; false when there is no launcher there
+bool StartLauncher() {
+#ifdef _WIN32
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(app::ExeDir().parent_path().parent_path(), ec)) {
+        const std::string name = e.path().filename().string();
+        if (name.size() > 12 && name.compare(name.size() - 12, 12, "Launcher.exe") == 0) {
+            const std::wstring cmd = L"\"" + e.path().wstring() + L"\"";
+            STARTUPINFOW si{sizeof(si)};
+            PROCESS_INFORMATION pi{};
+            std::wstring line = cmd;
+            if (!CreateProcessW(e.path().c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                                e.path().parent_path().c_str(), &si, &pi))
+                return false;
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            LOGR("fn2: update: started %s, the game closes", name.c_str());
+            app::Quit();
+            return true;
+        }
+    }
+#endif
+    return false;
+}
 // what the admin may do to the player shown: (action number, what the popup says); 0: back to the players
 std::vector<std::pair<int, std::string>> PlayerActions() {
     std::vector<std::pair<int, std::string>> out;
@@ -744,11 +814,11 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
 // the screens shown as real menus
 bool IsReal(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::Admin ||
-           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct || p == Pop::ServerSet;
+           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct || p == Pop::ServerSet || p == Pop::Page;
 }
 bool IsMenu(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
-           p == Pop::PlayerAct || p == Pop::Fights || p == Pop::ServerSet;
+           p == Pop::PlayerAct || p == Pop::Fights || p == Pop::ServerSet || p == Pop::Page;
 }
 // a popup shown: a menu screen joins the trail (one already on it: back to it, the rest dropped)
 void Track(Pop p) {
@@ -760,8 +830,16 @@ void Track(Pop p) {
 }
 Pop AskPlayers(int first);
 Pop AskList(int first);
+Pop Say(const std::string& text, Pop next);
 // back: the menu screen before this one (lists asked again, as they now are); none: the popup closes
 Pop Back() {
+    if (g_up == Pop::Page && g_page_trail.size() > 1) {  // the server's page before this one, asked again
+        g_page_trail.pop_back();
+        const std::string to = g_page_trail.back();
+        g_page_trail.pop_back();  // put back when it is shown
+        return AskPage(to);
+    }
+    if (g_up == Pop::Page) g_page_trail.clear();
     if (!g_trail.empty() && g_trail.back() == g_up) g_trail.pop_back();
     if (g_trail.empty()) return Pop::None;  // NETPLAY's back: the title's own rows
     const Pop to = g_trail.back();
@@ -788,6 +866,7 @@ std::string MenuRows(Pop p) {
                        {"JOIN A FIGHT", Act::Join},
                        {"JOIN BY CODE", Act::JoinCode, 0, "JOIN A PRIVATE FIGHT BY ITS CODE"}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
+        if (ServerFlags() & kfPages) g_menu_rows.push_back({"MORE", Act::More, 0, "MORE FROM THIS SERVER"});
         if (std::getenv("FN2_MENU_ROWS"))  // testing: as many rows as the menu draws
             while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
                 g_menu_rows.push_back({"ROW " + std::to_string(g_menu_rows.size() + 1), Act::Back});
@@ -863,6 +942,12 @@ std::string MenuRows(Pop p) {
         g_menu_rows = {{"NAME", Act::EditName, 0, "NAME: " + g_server_name},
                        {"WELCOME MESSAGE", Act::EditWelcome, 0,
                         "WELCOME MESSAGE: " + (g_server_welcome.empty() ? std::string("NONE") : g_server_welcome)}};
+    } else if (p == Pop::Page) {
+        g_menu_title = Upper(g_page_title.empty() ? std::string("MORE") : g_page_title);
+        for (size_t i = 0; i < g_page_rows.size() && i < kMenuMax; i++)
+            g_menu_rows.push_back({Upper(g_page_rows[i].label), Act::PageRow, int(i), g_page_rows[i].say.empty() ? std::string() : Upper(g_page_rows[i].say)});
+        if (g_menu_rows.empty()) g_menu_rows.push_back({"BACK", Act::Back});
+        say = g_page_say;
     } else if (p == Pop::Admin) {
         g_menu_title = "ADMIN";
         g_menu_rows = {{"PLAYERS", Act::Players}};
@@ -939,6 +1024,27 @@ Pop MenuPick(int row) {
         f.push_back(uint8_t(acts[size_t(r.arg)].first));
         PutStr(f, "");
         return StartAsk(Ask::Act, 0x1C, f);
+    }
+    case Act::More: g_page_trail.clear(); return AskPage("");
+    case Act::PageRow: {
+        if (size_t(r.arg) >= g_page_rows.size()) return Pop::Page;
+        const PageRow& pr = g_page_rows[size_t(r.arg)];
+        g_page_pick = size_t(r.arg);
+        switch (pr.kind) {
+        case 0: return AskPage(pr.arg);
+        case 1: g_entry.clear(); return Pop::EnterPage;
+        case 2: {
+            const bool copied = net::CopyText(pr.arg);
+            return Say(Upper(pr.say.empty() ? pr.arg : pr.say) + (copied ? ". IT'S COPIED." : "."), Pop::Page);
+        }
+        case 3: return Back();
+        case 4: return Pop::PageAsk;
+        case 5:
+            if (StartLauncher()) return Pop::None;
+            return Say("OPEN THE GAME'S LAUNCHER TO UPDATE IT: IT GETS THE NEW VERSION.", Pop::Page);
+        case 6: return Say(pr.arg, Pop::Page);
+        default: return Say(pr.say.empty() ? pr.label : pr.say, Pop::Page);  // from a newer server
+        }
     }
     case Act::Back: break;
     }
@@ -1044,6 +1150,11 @@ Pop Welcomed(const std::vector<uint8_t>& a, Ask was) {
         if (flag == 2 && !g_offered) return g_offered = true, Pop::OfferPw;
         Speak(((was == Ask::Resume ? "Welcome back, " : was == Ask::SetPw ? "Password saved. Welcome, " : "Signed in. Welcome, ") +
                g_nick + ".").c_str());
+        if (ServerFlags() & kfPages) {  // what the server has to say first (news, an update), else its menu
+            g_page_start = true;
+            g_page_trail.clear();
+            return AskPage("@start");
+        }
         return Pop::Online;
     }
     if (st == kSignInAgain || st == kNotSignedIn) {
@@ -1062,7 +1173,11 @@ Pop Welcomed(const std::vector<uint8_t>& a, Ask was) {
         return Say("THAT FN CODE IS NOT RIGHT. CHECK THE EMAIL AND TRY AGAIN.", Pop::EnterFn);
     }
     if (st == kLocked) return Say("TOO MANY WRONG TRIES: THIS ACCOUNT IS LOCKED FOR 15 MINUTES.", Pop::None);
-    if (st == kNeedUpdate) return Say("THIS SERVER NEEDS A NEWER VERSION OF THE GAME.", Pop::None);
+    if (st == kNeedUpdate) {
+        g_update_text = "THIS SERVER NEEDS A NEWER VERSION OF THE GAME. UPDATE NOW? THE GAME CLOSES AND ITS LAUNCHER "
+                        "GETS THE NEW VERSION; YOUR SAVES ARE KEPT.";
+        return Pop::UpdateAsk;
+    }
     if (st == kNoAccount) {
         g_entry = g_email;
         return Say("THE SERVER DOES NOT KNOW THAT EMAIL ANY MORE. REGISTER AGAIN.", Pop::EnterEmail);
@@ -1207,6 +1322,40 @@ Pop Answered(const std::vector<uint8_t>& a) {
         return Say(!g_new_name.empty() ? "SAVED. PLAYERS SEE THE NEW NAME FROM NOW ON."
                    : g_new_welcome == "-" ? "SAVED. THERE IS NO WELCOME MESSAGE NOW."
                                           : "SAVED. PLAYERS HEAR IT AFTER SIGNING IN FROM NOW ON.", Pop::ServerSet);
+    case Ask::Page: {
+        // status, then title, say (u16 lengths), rows u8, each: label, say (u16), kind u8, arg (u16)
+        const bool start = g_page_start;
+        g_page_start = false;
+        size_t at = 1;
+        const auto str16 = [&]() {
+            if (at + 2 > a.size()) return at = a.size(), std::string();
+            const size_t n = std::min<size_t>(a[at] | a[at + 1] << 8, a.size() - at - 2);
+            std::string out((const char*)a.data() + at + 2, n);
+            at += 2 + n;
+            return out;
+        };
+        if (st != kOk) return start ? Pop::Online : Say(a.size() > 1 ? str16() : "THE SERVER HAS NOTHING THERE.", g_page_trail.empty() ? Pop::Online : Pop::Page);
+        g_page_title = str16();
+        g_page_say = str16();
+        const int n = at < a.size() ? a[at++] : 0;
+        g_page_rows.clear();
+        for (int k = 0; k < n && at < a.size(); k++) {
+            PageRow r;
+            r.label = str16();
+            r.say = str16();
+            r.kind = at < a.size() ? a[at++] : 6;
+            r.arg = str16();
+            g_page_rows.push_back(r);
+        }
+        if (start && g_page_rows.empty()) {  // nothing first: the server's menu, with anything it said
+            if (!g_page_say.empty()) g_welcome = g_welcome.empty() ? g_page_say : g_welcome + " " + g_page_say;
+            return Pop::Online;
+        }
+        if (start) g_trail.push_back(Pop::Online);  // B from the start page: the server's menu
+        if (g_page_trail.empty() || g_page_trail.back() != g_page_id) g_page_trail.push_back(g_page_id);
+        g_menu_row[Pop::Page] = 0;
+        return Pop::Page;
+    }
     case Ask::List: {
         if (st != kOk || a.size() < 4) return Say("THE SERVER DID NOT SEND THE LIST OF FIGHTS.", Pop::Online);
         g_fights.clear();
@@ -1246,7 +1395,8 @@ std::string Spelled(const std::string& s) {
 }
 bool IsEntry(Pop p) {
     return p == Pop::EnterAddr || p == Pop::EnterCode || p == Pop::EnterFn || p == Pop::EnterEmail || p == Pop::EnterNick ||
-           p == Pop::EnterServerName || p == Pop::EnterWelcome || IsPw(p) || p == Pop::EnterOtp || p == Pop::EnterGuest;
+           p == Pop::EnterServerName || p == Pop::EnterWelcome || IsPw(p) || p == Pop::EnterOtp || p == Pop::EnterGuest ||
+           p == Pop::EnterPage;
 }
 bool Entering() { return IsEntry(g_up); }
 void Typed(char c) {
@@ -1701,6 +1851,24 @@ void LanButton(int button) {
         g_next = g_message_next;
         g_message_next = Pop::None;
         break;
+    case Pop::EnterPage:
+        if (button == 0 && g_page_pick < g_page_rows.size()) {
+            const std::string typed = g_entry;
+            g_entry.clear();
+            g_next = AskPage(g_page_rows[g_page_pick].arg, typed);
+        } else {
+            g_entry.clear();
+            g_next = Pop::Page;
+        }
+        break;
+    case Pop::PageAsk:
+        g_next = button == 0 && g_page_pick < g_page_rows.size() ? AskPage(g_page_rows[g_page_pick].arg, "yes") : Pop::Page;
+        break;
+    case Pop::UpdateAsk:
+        if (button == 0 && StartLauncher()) g_next = Pop::None;
+        else if (button == 0) g_next = Say("OPEN THE GAME'S LAUNCHER TO UPDATE IT: IT GETS THE NEW VERSION.", Pop::None);
+        else g_next = Pop::None;
+        break;
     }
     g_up = Pop::None;
 }
@@ -1721,6 +1889,7 @@ std::string KbInfo(Pop p) {
     case Pop::EnterServerName: return "THE SERVER'S NAME, AS PLAYERS SEE IT";
     case Pop::EnterWelcome: return "A WELCOME MESSAGE PLAYERS HEAR AFTER SIGNING IN";
     case Pop::EnterCode: return "THE FIGHT'S FOUR-LETTER CODE";
+    case Pop::EnterPage: return g_page_pick < g_page_rows.size() ? Upper(g_page_rows[g_page_pick].say) : std::string();
     default: return "";
     }
 }
@@ -2053,7 +2222,7 @@ bool LanPopup() {
         title = "ONLINE";
         text = g_ask == Ask::List       ? std::string("GETTING THE FIGHTS WAITING...")
                : g_ask == Ask::Players  ? std::string("GETTING THE PLAYERS...")
-               : g_ask == Ask::Act || g_ask == Ask::SetServer ? std::string("ASKING THE SERVER...")
+               : g_ask == Ask::Act || g_ask == Ask::SetServer || g_ask == Ask::Page ? std::string("ASKING THE SERVER...")
                : g_ask == Ask::Register ? "REGISTERING " + g_nick + "..."
                : g_ask == Ask::NewCode  ? "ASKING FOR A NEW FN CODE..."
                : g_ask == Ask::Check    ? "CHECKING " + g_email + "..."
@@ -2079,6 +2248,21 @@ bool LanPopup() {
         break;
     case Pop::Message:
         title = "ONLINE", text = g_message, b0 = "OK", b1 = "OK";
+        break;
+    case Pop::EnterPage: {
+        const std::string prompt = g_page_pick < g_page_rows.size() ? Upper(g_page_rows[g_page_pick].say) : std::string();
+        { static std::string shown; shown = g_page_pick < g_page_rows.size() ? Upper(g_page_rows[g_page_pick].label) : std::string("ONLINE"); title = shown.c_str(); }
+        text = prompt + (prompt.empty() ? "" : " ") + g_entry + "_";
+        b0 = "SEND", b1 = "BACK";
+        break;
+    }
+    case Pop::PageAsk:
+        { static std::string shown; shown = g_page_pick < g_page_rows.size() ? Upper(g_page_rows[g_page_pick].label) : std::string("ONLINE"); title = shown.c_str(); }
+        text = g_page_pick < g_page_rows.size() ? Upper(g_page_rows[g_page_pick].say) : std::string("ARE YOU SURE?");
+        b0 = "YES", b1 = "NO";
+        break;
+    case Pop::UpdateAsk:
+        title = "UPDATE", text = g_update_text, b0 = "UPDATE", b1 = "NOT NOW";
         break;
     case Pop::WaitHost:
         if (g_online) {

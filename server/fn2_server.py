@@ -46,6 +46,9 @@ A sealed message is type u8, request id u32 and its fields; strings are u8 lengt
   8 passwords required, 16 nicknames only (no accounts), 32 no new accounts from the game.
   3    HOST         build u32, local ip (4), local port u16, the rules (a string, said in LIST) -> 4 HOSTED  code (4)
                     then an optional flags byte: 1 private (never in LIST; joined by its code)
+  0x24 PAGE        page id, input, build u32, package (the launcher's SHA-256, or empty), row kinds known u32
+                                                                           -> 0x25 PAGE_R status, a server page (fn2_pages.py)
+  INFO3_R flag 64: the server has pages (the game adds MORE to its menu and asks "@start" after signing in).
   5    JOIN         build u32, code (4), local ip (4), local port u16      -> 6 PEER    session u32, side u8, public ip,
                                                     public port u16, local ip, local port u16, the other's nickname
   8    BYE          session u32 (0: stop hosting)                          ;  7 ERROR   reason u8 (as below, and
@@ -98,6 +101,7 @@ except ImportError:  # accounts (protocol 3) need it; protocol 2 runs without
     X25519PrivateKey = None
 
 import fn2_accounts as acc
+import fn2_pages
 
 MAGIC = b"FN2S"
 PROTOCOL = 2
@@ -111,7 +115,8 @@ INFO3, INFO3_R, SEALED_C, SEALED_S = 9, 10, 0x20, 0x21
 CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST, FIGHTS, \
     PLAYERS_ASK, PLAYERS, ADMIN_ACT, SET_SERVER = range(0x10, 0x1E)
 SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST = 0x1E, 0x1F, 0x22, 0x23
-F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED = 1, 2, 4, 8, 16, 32  # INFO3_R flags
+PAGE, PAGE_R = 0x24, 0x25  # server pages (fn2_pages.py)
+F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED, F_PAGES = 1, 2, 4, 8, 16, 32, 64  # INFO3_R flags
 C_PASSWORDS = 1           # the game's features byte (after SIGN_IN's and RESUME's device): it knows passwords
 W_MUST_SET, W_MAY_SET = 1, 2  # WELCOME's last byte: set a password now (password mode) / one may be set (offer)
 PLAYERS_PAGE = 8
@@ -244,6 +249,7 @@ class Server(asyncio.DatagramProtocol):
         self.name = name.encode("utf-8")[:60]
         self.invites = invites
         self.accounts = accounts      # protocol 3 (None: protocol 2 only)
+        self.pages = fn2_pages.Pages(os.path.join(os.getcwd(), "no-state"), self)  # serve() points it at --state
         self.key = key                # the server's X25519 private key
         self.pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw) if key else b""
         self.gkeys = {}               # client public key -> GameKey
@@ -419,11 +425,11 @@ class Server(asyncio.DatagramProtocol):
 
     def flags(self):
         if self.auth == acc.AUTH_NONE:
-            return F_GUESTS
+            return F_GUESTS | F_PAGES
         f = F_ACCOUNTS | (F_EMAILS if self.accounts and self.accounts.emails() else 0) | (F_CLOSED if self.closed else 0)
         if self.auth in (acc.AUTH_OFFER, acc.AUTH_PASSWORD):
             f |= F_PASSWORDS | (F_PASSWORDS_ONLY if self.auth == acc.AUTH_PASSWORD else 0)
-        return f
+        return f | F_PAGES
 
     def welcome_msg(self, rid, status, token, role, nick, gkey):
         flag = W_MUST_SET if gkey.must_set else 0
@@ -455,9 +461,11 @@ class Server(asyncio.DatagramProtocol):
         kind = msg[0]
         (rid,) = struct.unpack_from("<I", msg, 1)
         body = msg[5:]
-        if kind in (HOST, JOIN, BYE, LIST):
+        if kind in (HOST, JOIN, BYE, LIST, PAGE):
             if gkey.account is None or gkey.must_set and kind != BYE:
                 return self.error(rid, E_SIGN_IN, addr, gkey)
+            if kind == PAGE:
+                return self.on_page(rid, body, addr, gkey)
             if kind == LIST:
                 return self.on_list(rid, body, addr, gkey)
             body = msg[1:5] + body  # the request id is the v2 nonce
@@ -480,6 +488,19 @@ class Server(asyncio.DatagramProtocol):
             return
         self.answers[(cpub, rid)] = [None, time.monotonic()]
         asyncio.get_running_loop().create_task(self.account_request(kind, rid, body, cpub, gkey, addr))
+
+    def on_page(self, rid, body, addr, gkey):
+        pid, at = get_str(body, 0)
+        text, at = get_str(body, at)
+        stamp, known = "", 0x7F
+        if len(body) >= at + 4:
+            at += 4  # the game's build
+            if len(body) > at:
+                stamp, at = get_str(body, at)
+            if len(body) >= at + 4:
+                (known,) = struct.unpack_from("<I", body, at)
+        status, title, say, rows = self.pages.answer(pid, text, gkey, stamp)
+        self.send(gkey.seal(self.pages.encode(rid, PAGE_R, status, title, say, rows, known)), addr)
 
     def on_list(self, rid, body, addr, gkey):
         """the fights waiting (protocol 3, this build), oldest first, as many as fit from the first asked for"""
@@ -705,6 +726,90 @@ def open_accounts(args):
                         ip_bits=int(os.environ.get("FN2_SERVER_IP_BITS", "16")), auth=getattr(args, "auth", acc.AUTH_CODE))
 
 
+# Files over HTTP on the same port number (TCP): what is in <state>/www, for the game's launcher to download (its update
+# feed, sdk/launcher/core/feed.h: www/updates/latest.json, its signature and the files it names) and for content later.
+# Read only, GET and HEAD, a byte range to resume; nothing is served when www is missing. The feed is signed on the
+# game maker's PC, so this server cannot change what a launcher accepts.
+HTTP_PER_ADDR, HTTP_ALL, HTTP_IDLE = 4, 64, 20
+
+
+class Files:
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.open = {}  # ip -> connections
+        self.all = 0
+
+    def path(self, url):
+        url = url.split("?", 1)[0]
+        parts = [p for p in url.split("/") if p]
+        if not parts or len(parts) > 4 or any(
+                p.startswith(".") or len(p) > 100 or not all(c.isalnum() or c in "._-" for c in p) for p in parts):
+            return None
+        full = os.path.realpath(os.path.join(self.root, *parts))
+        return full if full.startswith(self.root + os.sep) and os.path.isfile(full) else None
+
+    async def client(self, reader, writer):
+        ip = (writer.get_extra_info("peername") or ("?",))[0]
+        if self.all >= HTTP_ALL or self.open.get(ip, 0) >= HTTP_PER_ADDR:
+            writer.close()
+            return
+        self.all += 1
+        self.open[ip] = self.open.get(ip, 0) + 1
+        try:
+            await asyncio.wait_for(self.answer(reader, writer, ip), HTTP_IDLE * 60)
+        except (asyncio.TimeoutError, ConnectionError, OSError, ValueError, asyncio.IncompleteReadError,
+                asyncio.LimitOverrunError):
+            pass
+        finally:
+            self.all -= 1
+            self.open[ip] -= 1
+            if not self.open[ip]:
+                del self.open[ip]
+            writer.close()
+
+    async def answer(self, reader, writer, ip):
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), HTTP_IDLE)
+        if len(head) > 8192:
+            return
+        lines = head.decode("latin-1").split("\r\n")
+        parts = lines[0].split(" ")
+        if len(parts) != 3 or parts[0] not in ("GET", "HEAD"):
+            return self.status(writer, 405, "Method Not Allowed")
+        path = self.path(parts[1])
+        if not path:
+            return self.status(writer, 404, "Not Found")
+        size = os.path.getsize(path)
+        start = 0
+        for line in lines[1:]:
+            k, _, v = line.partition(":")
+            if k.strip().lower() == "range":
+                v = v.strip()
+                if v.startswith("bytes=") and v.endswith("-") and v[6:-1].isdigit():
+                    start = int(v[6:-1])
+        if start > size:
+            return self.status(writer, 416, "Range Not Satisfiable")
+        code = "206 Partial Content" if start else "200 OK"
+        extra = "Content-Range: bytes %d-%d/%d\r\n" % (start, size - 1, size) if start else ""
+        writer.write(("HTTP/1.1 %s\r\nContent-Length: %d\r\nContent-Type: application/octet-stream\r\n%s"
+                      "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n" % (code, size - start, extra)).encode())
+        if parts[0] == "GET":
+            if start == 0:
+                logging.info("http: %s %s", ip, os.path.relpath(path, self.root))
+            with open(path, "rb") as f:
+                f.seek(start)
+                while True:
+                    block = f.read(1 << 16)
+                    if not block:
+                        break
+                    writer.write(block)
+                    await asyncio.wait_for(writer.drain(), HTTP_IDLE)
+        await writer.drain()
+
+    @staticmethod
+    def status(writer, code, text):
+        writer.write(("HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" % (code, text)).encode())
+
+
 async def serve(args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     invites = Invites(args.invites, args.open)
@@ -714,8 +819,14 @@ async def serve(args):
     else:
         server = Server(args.name, invites, open_accounts(args), server_key(args.state), args.auth,
                         args.register == "closed")
+    server.pages = fn2_pages.Pages(args.state, server)
     loop = asyncio.get_running_loop()
     await loop.create_datagram_endpoint(lambda: server, local_addr=(args.bind, args.port))
+    www = os.path.join(args.state, "www")
+    if os.path.isdir(www):
+        files = Files(www)
+        await asyncio.start_server(files.client, args.bind, args.port, limit=16384)
+        logging.info("files: TCP %s:%d, from %s", args.bind, args.port, www)
     logging.info("%s: UDP %s:%d, protocol 2 %s, protocol 3 %s", args.name, args.bind, args.port,
                  "open to everyone" if args.open else "invite codes from " + args.invites,
                  ("accounts in %s, sign-in: %s, registration %s, email %s" % (

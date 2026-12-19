@@ -139,6 +139,32 @@ To let those older games in without codes, add `FN2_SERVER_OPEN=1` to `/etc/fn2-
 Accounts and invite codes keep strangers out of the server's game features; they don't stop a flood of traffic aimed
 at the server's address (a DDoS). For that, use your provider's DDoS protection or firewall.
 
+## Server pages (MORE)
+
+The game's server menu has a MORE row, and right after signing in the game asks the server for a start page. Both are
+menus the server makes (fn2_pages.py), so a server can offer more with no new game. Built in: an update offer when the
+player's game is older than the update feed below, and ONLINE NOW (who is signed in). Your own pages go in
+`/var/lib/fn2-server/pages.json` (read again whenever it changes); fn2_pages.py's notes show the format, such as:
+
+    {"": {"rows": [{"label": "NEWS", "kind": "page", "arg": "news"}]},
+     "news": {"title": "NEWS", "say": "Fight night is Friday at 8 PM.", "rows": []},
+     "@start": {"say": "Welcome! Fight night is Friday."}}
+
+## Updates for the launcher
+
+The server also hands out files over HTTP on the same port number (TCP), from `/var/lib/fn2-server/www`. The game's
+launcher can take its updates from there: a file named `FightNight2-updates.txt` beside the launcher says where, and
+with which public key:
+
+    url http://YOUR.SERVER:41960/updates/
+    key <the public key>
+
+Updates are signed on your own PC with `sdk/launcher/tools/feed_sign.py` (`keygen` once, keeping the key file private;
+then `sign KEY FOLDER` over a folder holding the new `FightNight2-package.zip` and/or `FightNight2Launcher.exe`); copy
+that folder's files, `latest.json` and `latest.json.sig` into `/var/lib/fn2-server/www/updates`. The launcher only takes
+what that signature covers, so the server can't hand out anything else. A launcher checks at each start; the game
+offers players with an older version an UPDATE button (it closes and opens the launcher).
+
 ## Firewall
 
 Open the UDP port, and keep SSH open before you turn a firewall on:

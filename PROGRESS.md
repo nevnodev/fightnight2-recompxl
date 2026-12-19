@@ -22,6 +22,27 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Open-ended builds: launcher updates from the server, server pages, save_folder.txt
+- NevEd: builds for friends should take whatever is added to the server later without new copies by hand.
+- Launcher (sdk 8fd30ba, branch update-feed): FightNight2-updates.txt beside it names a web folder and a public key;
+  at start it fetches latest.json + .sig, checks the signature (Monocypher EdDSA), offers a new launcher (by its
+  SHA-256) and a new package (by package.stamp), downloads only what the signed list names. feed_sign.py signs
+  (pure Python; checked against Monocypher with a tampered copy refused). The signing key is outside the repo.
+- Server: HTTP file server on the same port number (TCP) from <state>/www (tested: range requests, paths outside it
+  404); PAGE 0x24 -> PAGE_R 0x25, fn2_pages.py: built-in @start (update offer when the game's package.stamp differs
+  from the feed's), MORE (pages.json rows + ONLINE NOW), and pages.json for the owner. INFO3_R flag 64. test_server.py
+  ALL OK (pages OK).
+- Game: MORE row on the server menu when flag 64; @start asked after sign-in (empty: straight to the menu); row kinds
+  page, type a line, copy, back, yes/no, update (starts ..\..\*Launcher.exe and quits), message; unknown kinds show
+  their say. NEED_UPDATE now offers UPDATE. Server replies up to 1500 bytes (was 512).
+- save_folder.txt (sdk runtime app/save_folder.cpp): a path there is used as the emulated hard disk; missing folder
+  asks (this PC's saves this time, or quit); empty folder offers this PC's saves copied in; in-use.txt names the
+  computer. A template with instructions is written the first time.
+- Evidence: one copy against a local server: update offer at sign-in, LATER, MORE, NEWS, back, a typed line answered,
+  ONLINE NOW, UPDATE with no launcher said so. save_folder.txt: an empty folder got 13 files copied, in-use.txt
+  written; Q:\nope asked and fell back.
+- Next: package + launcher for friends, first signed update on the live server, an update tested end to end.
+
 ### 2026-12-19 - Smooth motion in the menus: a setting to try (smooth_menus, off)
 - The in-between frames (sdk gpu/interp.cpp) already blend at any point between steps, by the time since the step was
   presented, up to the frame cap; this game turns them on in a fight only (SmoothNow). New setting smooth_menus

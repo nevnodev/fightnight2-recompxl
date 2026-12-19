@@ -67,6 +67,29 @@ class Game:
                 return m
 
 
+
+def page(game, pid, text="", stamp=""):
+    """a server page: (status, title, say, [(label, say, kind, arg)])"""
+    st = game.ask(0x24, s8(pid) + s8(text) + struct.pack("<I", 2) + s8(stamp) + struct.pack("<I", 0x7F), 0x25)
+    at = 6
+
+    def s16():
+        nonlocal at
+        n = st[at] | st[at + 1] << 8
+        out = st[at + 2:at + 2 + n].decode()
+        at += 2 + n
+        return out
+    title, say = s16(), s16()
+    count = st[at]
+    at += 1
+    rows = []
+    for _ in range(count):
+        label, rsay = s16(), s16()
+        kind = st[at]
+        at += 1
+        rows.append((label, rsay, kind, s16()))
+    return st[5], title, say, rows
+
 def outbox_code(path, email):
     text = open(path, encoding="utf-8").read()
     mails = [m for m in text.split("\n.\n") if ("To: %s\n" % email) in m]
@@ -105,7 +128,7 @@ def passwords():
     srv, env = start(state, PORT, "--auth", "password")
     try:
         g = Game()
-        assert g.info()[1] == 1 | 2 | 4 | 8
+        assert g.info()[1] == 1 | 2 | 4 | 8 | 64
         st = g.ask(0x10, s8("nev@example.com"), 0x11)
         assert st[5] == acc.OK and st[-1] == 0, st  # no password yet
         st = g.ask(0x15, s8("nev@example.com") + s8(code) + g.device, 0x16)  # an older game: no features byte
@@ -163,7 +186,7 @@ def passwords():
     srv, env = start(state, PORT, "--auth", "password", "--register", "closed", mail=False)
     try:
         g = Game()
-        assert g.info()[1] == 1 | 4 | 8 | 32
+        assert g.info()[1] == 1 | 4 | 8 | 32 | 64
         st = g.ask(0x12, s8("new@example.com") + s8("Newbie"), 0x13)
         assert st[5] == acc.REGISTER_CLOSED, st
         st = g.ask(0x1E, s8("sam@example.com") + s8("password1") + g.device, 0x16)
@@ -178,7 +201,7 @@ def passwords():
     srv, env = start(state, PORT, "--auth", "offer", mail=False)
     try:
         g = Game()
-        assert g.info()[1] == 1 | 4
+        assert g.info()[1] == 1 | 4 | 64
         st = g.ask(0x12, s8("kid@example.com") + s8("Kid"), 0x13)
         assert st[5] == acc.OK, st
         other = Game()
@@ -203,7 +226,7 @@ def passwords():
     srv, env = start(tempfile.mkdtemp(), PORT, "--auth", "none", mail=False)
     try:
         g, h = Game(), Game()
-        assert g.info()[1] == 16 and h.info()
+        assert g.info()[1] == 16 | 64 and h.info()
         st = g.ask(0x10, s8("x@example.com"), 0x13)
         assert st[5] == acc.NOT_ALLOWED, st
         st = g.ask(0x23, s8("Rocky"), 0x16)
@@ -236,7 +259,7 @@ def main():
     try:
         time.sleep(1.5)
         g = Game()
-        assert g.info() == (3, 3, "Test")  # accounts, emails (the test outbox)
+        assert g.info() == (3, 3 | 64, "Test")  # accounts, emails, pages (the test outbox)
         st = g.ask(0x10, s8("Nev@Example.com"))
         assert st[5] == acc.NO_ACCOUNT, st
         st = g.ask(0x12, s8("nev@example.com") + s8("NevEd"))
@@ -287,6 +310,14 @@ def main():
         assert st[22] == 5 and st[23:28] == b"NevEd", st
         st = g.recv(6)
         assert st[23:26] == b"Sam", st
+        # server pages: the MORE menu (who is online), the start page (nothing), an unknown page
+        status, title, say, rows = page(g, "")
+        assert status == 0 and title == "MORE" and rows[-1][0] == "ONLINE NOW", (status, title, rows)
+        status, title, say, rows = page(g, rows[-1][3])
+        assert status == 0 and "NevEd" in say, say
+        assert page(g, "@start")[3] == []
+        assert page(g, "no-such-page")[0] == 1
+        print("pages OK")
         # a private fight: not in the join list, joined by its code
         st = g.ask(3, struct.pack("<I4sH", 2, bytes([192, 168, 1, 5]), 3658) + s8("HARD HITS") + bytes([1]), 4)
         private = st[5:9]

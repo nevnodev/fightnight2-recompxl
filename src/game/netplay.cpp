@@ -1129,7 +1129,7 @@ void ServerSend(uint8_t type, const std::vector<uint8_t>& body) {
     if (sealing.ready && type != 9) {  // protocol 3: type, the nonce (request id), the fields; sealed
         std::vector<uint8_t> msg = {type};
         msg.insert(msg.end(), body.begin(), body.end());
-        uint8_t p[512];
+        uint8_t p[1024];
         if (msg.size() + 65 > sizeof p) return;
         std::memcpy(p, "FN2S\x20", 5);
         std::memcpy(p + 5, sealing.pub, 32);
@@ -1237,7 +1237,7 @@ bool OnlineStart(const std::string& server, const std::string& invite, Online::S
 void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
     if (!online.on || from.sin_addr.s_addr != online.server.sin_addr.s_addr || from.sin_port != online.server.sin_port) return;
     std::lock_guard<std::mutex> hold(online_lock);
-    uint8_t opened[512];
+    uint8_t opened[1500];  // a server page can fill a packet (kept under 1400 by the server)
     if (p[4] == 0x21) {  // sealed: opened, then read as the message inside (FN2S, its type, its fields)
         if (!sealing.ready || n < 5 + 12 + 16 + 5 || n - 17 + 4 > int(sizeof opened)) return;
         std::memcpy(opened, "FN2S", 4);
@@ -1268,7 +1268,7 @@ void OnlineMessage(const uint8_t* p, int n, const sockaddr_in& from) {
         online.stage = Online::kDone;
         LOGR("net: online: the server is \"%s\" (protocol %u, %d players, accounts %d)", online.name.c_str(), Get16(p + 4),
              online.players, online.flags & 1);
-    } else if ((type == 0x11 || type == 0x13 || type == 0x16 || type == 0x19 || type == 0x1B) && online.stage == Online::kAsk) {  // answers
+    } else if ((type == 0x11 || type == 0x13 || type == 0x16 || type == 0x19 || type == 0x1B || type == 0x25) && online.stage == Online::kAsk) {  // answers
         online.answer.assign(p + 4, p + n);
         online.answered = true;
         online.stage = Online::kDone;
@@ -1678,7 +1678,7 @@ void LanPoll() {
         LanSend(1, lan.nonce, LanAddr(INADDR_LOOPBACK, lan.port));
         if (lan.join_to.sin_family) LanSend(1, lan.nonce, lan.join_to);
     }
-    uint8_t buf[512];
+    uint8_t buf[1500];
     for (;;) {
         sockaddr_in from{};
         socklen_t from_len = sizeof from;
