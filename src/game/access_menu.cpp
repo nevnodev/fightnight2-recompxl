@@ -587,6 +587,7 @@ static void FinishPicker(char* say, int cap) {
     KeepAsPrev();
 }
 
+static char g_own_focus[MAX_TEXT];  // MenuOwnFocus
 static void FinishBatch(char* say, int cap) {
     if (g_picker && g_batch != BATCH_SCREEN) {
         // redraws with no key press on these screens (the corner screen redraws every frame) say nothing
@@ -667,6 +668,7 @@ static void FinishBatch(char* say, int cap) {
             } else if (!g_screen_spoken) {
                 Copy(say, g_title);
                 if (g_scr_info[0]) Append(say, cap, ". ", g_scr_info);
+                if (g_own_focus[0] && !lstrcmpA(g_screen_id, "MAINMENU")) Append(say, cap, ". ", g_own_focus);  // menu_layer.cpp's row
             } else if (g_scr_last_rep && lstrcmpA(g_scr_last, g_focus)) {
                 // the first row was announced, but the game highlights another one (settings start on DIFFICULTY)
                 Copy(g_focus, g_scr_last);
@@ -701,6 +703,13 @@ void MenuPopupShown() { g_last_loose[0] = 0; }
 // menus.cpp: the next screen is only passed through (GAME MODES' NETPLAY opens at the title): its name is not read
 static volatile LONG g_mute_screen;
 void MenuMuteNextScreen(const char* id) { InterlockedExchange(&g_mute_screen, !lstrcmpA(id, "MAINMENU") ? 1 : 0); }
+
+// menu_layer.cpp: our own menu is up with this row highlighted; the screen's name is read with it
+void MenuOwnFocus(const char* focus) {
+    EnterCriticalSection(&g_lock);
+    Copy(g_own_focus, focus);
+    LeaveCriticalSection(&g_lock);
+}
 
 void MenuOwnShown(const char* focus) {
     EnterCriticalSection(&g_lock);

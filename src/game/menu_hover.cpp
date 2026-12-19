@@ -291,6 +291,18 @@ void HoverPad(input::Pad& pad) {
 }
 
 // GameInfo::ui: the arrow, while the pointer is used (shown for 4 s after it last moved)
+// the display object at an ActionScript path (0 when there is none), for menu_layer.cpp
+uint32_t AptObject(X86Context& ctx, const char* path) { return ObjectAt(ctx, path); }
+// the pointer on the front end's frame (0 to 1) while it is shown; moved: it moved since the last ask (menu_layer.cpp)
+bool HoverPointer(float& u, float& v, bool& moved) {
+    static float lu = -1, lv = -1;
+    if (!Active() || NowMs() - g_last_move_ms > 4000) return false;
+    u = g_u, v = g_v;
+    moved = u != lu || v != lv;
+    lu = u, lv = v;
+    return true;
+}
+
 void HoverDraw() {
     ImGuiIO& io = ImGui::GetIO();
     g_win_w = io.DisplaySize.x, g_win_h = io.DisplaySize.y;
@@ -308,8 +320,10 @@ void HoverDraw() {
 }
 
 // on the game thread after APT's update: the row under a pointer that moved, selected
+bool MenuLayerOn();  // menu_layer.cpp: our own menu takes the pointer
 void HoverStep(X86Context& ctx) {
     static int64_t last = 0;
+    if (MenuLayerOn()) return;
     if (g_chase && g_pad_steps == 0) g_chase = false, g_moved = true;  // a Chase step done: look again
     if (!g_moved || !Active()) return;
     const int64_t now = NowMs();
@@ -384,6 +398,7 @@ X86_FUNC(sub_001C77F0) {
 
 namespace fn2 {
 void TypingFrame(X86Context& ctx);  // typing.cpp
+void MenuLayerStep(X86Context& ctx);  // menu_layer.cpp
 }
 
 // 0x1D5010 (thiscall on the APT player): its update; typing's popup check and the pointer's row after it
@@ -391,5 +406,6 @@ X86_EXTERN_FUNC(__imp__sub_001D5010);
 X86_FUNC(sub_001D5010) {
     __imp__sub_001D5010(ctx, base);
     fn2::TypingFrame(ctx);
+    fn2::MenuLayerStep(ctx);
     fn2::HoverStep(ctx);
 }

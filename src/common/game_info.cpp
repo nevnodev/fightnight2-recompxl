@@ -18,6 +18,8 @@ bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
 extern bool modern_buttons;                              // buttons.cpp
 bool InFight();                                          // src/game/ultrawide.cpp
 void HoverDraw();  // src/game/menu_hover.cpp: the menus' pointer
+void MenuLayerDraw();   // src/game/menu_layer.cpp: our own menus
+void MenuLayerFonts();  // src/game/menu_layer.cpp: their font, from the disc
 bool FrameHeld();                                        // src/game/ultrawide.cpp
 float FrameShape(float chosen);                          // src/game/ultrawide.cpp
 bool smooth_motion = true;                               // the setting
@@ -163,9 +165,9 @@ const app::GameInfo app::kGame = {
     .save = nullptr,                      // writes more into it
     .init = fn2::Init,                    // after the settings load, before the window and boot
     .loaded = nullptr,                    // image in memory, before its entry point runs
-    .window = nullptr,                    // the game window is up
+    .window = [](void*) { fn2::MenuLayerFonts(); },  // the game window is up: our menus' font (menu_layer.cpp)
     .message = fn2::WindowMessage,        // typing on the on-screen keyboard; F9: hide_hud
-    .ui = [](double) { fn2::HoverDraw(); },  // ImGui drawing each frame: the menus' pointer (menu_hover.cpp)
+    .ui = [](double) { fn2::MenuLayerDraw(); fn2::HoverDraw(); },  // ImGui drawing each frame: the menus' pointer (menu_hover.cpp)
     .pad = fn2::TestPad,                  // FN2_PAD_FILE (tests): controller 1 held from a file
     .rumble = nullptr,                    // changes a rumble before it is set
     // src/game/achievements.cpp awards them ("0=1": no memory condition of their own)

@@ -43,6 +43,7 @@
 #include "xdk/hle.h"
 
 namespace fn2 {
+bool OwnMenus();  // menu_layer.cpp
 std::string Screen();                           // screens.cpp
 void AchievementsEvent(const std::string& name);  // achievements.cpp
 void PcPageEnter();                               // pc_page.cpp
@@ -340,7 +341,7 @@ void Edit(uint32_t big, uint32_t size) {
             LOGR("fn2: the title menu has LAN PLAY, and Quit Game on B");
         }
     }
-    if (gm && gm_size == 135136 && GameModesRow(gm)) LOGR("fn2: GAME MODES has NETPLAY");
+    if (gm && gm_size == 135136 && !fn2::OwnMenus() && GameModesRow(gm)) LOGR("fn2: GAME MODES has NETPLAY");
     if (settings) fn2::PcPageLoaded(settings);
     if (set_apt && set_apt_size == 46005 && settings && fn2::LanRulesOpening() &&
         ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen")) {
@@ -1705,6 +1706,20 @@ void GameModesTick(X86Context& ctx) {
     if (++wait < 20) return;  // the title menu settled first
     wait = 0;
     LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
+}
+
+std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args) {
+    return AskAS(ctx, fn, path, args);
+}
+// the title menu of ours (menu_layer.cpp): up while none of these is
+bool TitleIdle() { return g_up == Pop::None && !g_menu_shown && !g_rows_hidden && !g_netplay_open && g_present == Pop::None; }
+void TitleNetplay(X86Context& ctx) {
+    g_netplay_open = true;
+    AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
+}
+void TitleQuit(X86Context& ctx) {
+    g_chosen = false;
+    AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
 }
 
 void LanPopupTick(X86Context& ctx) {

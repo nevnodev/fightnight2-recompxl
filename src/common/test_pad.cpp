@@ -24,6 +24,7 @@ void MenuMouse(input::Pad& pad);  // menu_mouse.cpp
 void KeyboardMousePad(input::Pad& pad);  // punch_input.cpp: the mouse as the stick, the punch keys
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
+void MenuLayerPad(input::Pad& pad);   // src/game/menu_layer.cpp
 void TypingPad(input::Pad& pad);      // src/game/typing.cpp
 bool MoviePlaying();  // src/game/movies.cpp
 bool InputTrace();    // src/game/controls.cpp
@@ -94,6 +95,7 @@ void TestPad(int port, input::Pad& pad) {
         MenuMouse(pad);
         KeyboardMousePad(pad);
         FilePad(pad);
+        MenuLayerPad(pad);
         PcSettingsKey(pad);
         TypingPad(pad);
         EnterStart(pad);
