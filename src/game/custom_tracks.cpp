@@ -131,16 +131,18 @@ void EncodeChannel(const int16_t* s, size_t n, size_t stride, bool raw, std::vec
         int best_h1 = 0, best_h2 = 0;
         for (int f = 0; f < 4; f++) {
             for (int sh = 0; sh <= 12; sh++) {
-                const int step = 20 - sh;  // a nibble's weight: (n << 28) >> (sh + 8)
+                // the decoder (as the game's): ((n << 28) >> (sh + 8) + c1 * h1 + c2 * h2 + 128) >> 8, a nibble
+                // weighing 2^(12 - sh). (Until 2026-12-19 this took 2^(20 - sh), the loops 48 dB too quiet in game.)
+                const int step = 12 - sh;
                 int a = h1, b = h2;
                 int64_t err = 0;
                 uint8_t nib[28];
                 for (int i = 0; i < 28 && err < best; i++) {
-                    const int pred = (kCoef[f][0] * a + kCoef[f][1] * b + 128) >> 8;
-                    const int r = frame[i] - pred;
+                    const int pred_raw = kCoef[f][0] * a + kCoef[f][1] * b;
+                    const int r = frame[i] - ((pred_raw + 128) >> 8);
                     int q = (r + (r >= 0 ? (1 << step) / 2 : -((1 << step) / 2))) / (1 << step);
                     q = std::clamp(q, -8, 7);
-                    const int v = Clamp16(q * (1 << step) + pred);
+                    const int v = Clamp16((q * (1 << (20 - sh)) + pred_raw + 128) >> 8);
                     err += int64_t(v - frame[i]) * (v - frame[i]);
                     nib[i] = uint8_t(q & 15);
                     b = a;

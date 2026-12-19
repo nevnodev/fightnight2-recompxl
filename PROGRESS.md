@@ -33,6 +33,10 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
   byte after rollback's; the server keeps it (meta classic_loading), sends it at the end of INFO3_R and in PEER after
   the flags byte, and both games hold that long (ClassicLoadingOverride), the player's own setting otherwise; reset
   for LAN and when a session ends. server/test_server.py covers it (ALL OK); not yet tried between two games.
+- Fix (NevEd: the loading screens were silent): the custom loops played 48 dB too quiet (mix RMS 0.0004 against
+  0.05-0.07 for the game's own). EA-XA's 4-bit nibble weighs 2^(12 - shift) (the whole sum >> 8, as vgmstream), not
+  2^(20 - shift): the encoder picked shift 12 for nearly every frame, the disc's banks use 1 to 9. Fixed: the custom
+  loop now measures 0.06-0.08 in the mix through the hold (correlation 0.97-1.00), decodes at 38.9 dB SNR.
 - Custom tracks now decode with dr_mp3/dr_flac/dr_wav (src/third_party) on every platform, and the work sits on
   online-menus (branch custom-tracks-online).
 
