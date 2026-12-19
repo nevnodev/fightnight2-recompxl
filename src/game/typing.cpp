@@ -63,7 +63,10 @@ std::deque<uint8_t> g_chars;     // characters typed, not yet fetched
 std::atomic<int> g_fetched{-1};  // the key FE_GetAutoSaveFlag is to answer (-1: its own value)
 std::atomic<bool> g_free{false};    // the online menus' keyboard (menus.cpp): any printable character, as typed
 std::atomic<bool> g_secret{false};  // ... for a password: each character said as "star"
-std::atomic<bool> g_cancel{false};  // since it opened: Escape typed, or B (the keyboard's cancel) pressed
+std::atomic<int64_t> g_cancel{0};  // when Escape was typed or B (the keyboard's cancel) pressed last (0: not since it opened)
+// a cancel counts only just before the close: B or Backspace on an empty field (which only buzzes) must not turn a
+// later DONE into a cancel
+constexpr int64_t kCancelMs = 750;
 
 int64_t NowMs() {
     using namespace std::chrono;
@@ -95,13 +98,13 @@ int TypingTake() {
         c = g_chars.front();
         g_chars.pop_front();
     }
-    if (c == 27) g_cancel = true;
+    if (c == 27) g_cancel = NowMs();
     if (c >= 32) Say(g_secret ? std::string("star") : Spoken(uint8_t(c)));
     return c;
 }
 
 // menus.cpp, when it closed: by its cancel (Escape, or B on the pad), not DONE or Enter
-bool TypingCancelled() { return g_cancel; }
+bool TypingCancelled() { return g_cancel && NowMs() - g_cancel < kCancelMs; }
 
 // punch_input.cpp: while typing, the punch keys are letters
 bool KeyboardTypingOpen() { return Enabled() && g_open; }
@@ -113,7 +116,7 @@ void TypingEvent(const std::string& name) {
             std::lock_guard<std::mutex> hold(g_lock);
             g_chars.clear();
         }
-        g_cancel = false;
+        g_cancel = 0;
         g_open = true;
         LOGR("fn2: the on-screen keyboard opened: the PC keyboard types into it");
     } else if (name == "FN2_VKBCLOSE") {
@@ -169,7 +172,7 @@ void TypingFetch() {
         if (c >= 'a' && c <= 'z' && !g_free) c -= 'a' - 'A';
     }
     g_fetched = c;
-    if (c == 27) g_cancel = true;
+    if (c == 27) g_cancel = NowMs();
     if (c >= 32) Say(g_secret ? std::string("star") : Spoken(uint8_t(c)));  // Backspace: the add-on reads the field and says what went
     if (c && InputTrace()) LOGR("kbm: the on-screen keyboard takes key %d", c);
 }
@@ -201,7 +204,7 @@ void TypingFrame(X86Context& ctx) {
 void TypingPad(input::Pad& pad) {
     static std::atomic<int64_t> s_click{0};  // when the current click began (0: none)
     if (!Enabled() || !g_open || g_popup) return;
-    if (pad.analog[1] > 128) g_cancel = true;  // B: the keyboard's cancel (its TRIANGLE: the Xbox B)
+    if (pad.analog[1] > 128) g_cancel = NowMs();  // B: the keyboard's cancel (its TRIANGLE: the Xbox B)
     static const bool file_pad = std::getenv("FN2_PAD_FILE") != nullptr;  // tests: their taps are the pad's
     if (input::UsingKeyboard() && !file_pad) {  // the keys' bindings held off: the characters do the typing
         pad.buttons = 0;
