@@ -353,9 +353,10 @@ Pcm Cut(const Pcm& pcm, double seconds, double fade) {
 // The disc's entrance cuts (intro.big) carry an arena's reverb in their audio, the full songs (music.big) none: a
 // cut matches its song at 0.48-0.55 correlation (0.5 s windows), the direct sound ~26 ms late (2026-12-19, Fabolous
 // and Shells). A custom entrance gets the same: an 8-line feedback delay network (Hadamard), 2.5 s to fade 60 dB,
-// after a 26 ms pre-delay, mixed 0.5 dry and 0.8 wet, which measures 0.50 and 0.59 on those songs by the same test.
+// after a 26 ms pre-delay. Mixed 0.5 dry and 0.8 wet it measured as the disc's (0.50, 0.59), but by ear the direct
+// sound was lost: more dry now.
 void ArenaReverb(std::vector<int16_t>& lr, uint32_t rate) {
-    constexpr double kRt60 = 2.5, kDry = 0.5, kWet = 0.8;
+    constexpr double kRt60 = 2.5, kDry = 0.85, kWet = 0.4;  // NevEd 2026-12-19: 0.5/0.8 was too wet
     const size_t n = lr.size() / 2;
     const double ms[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 61.9, 71.7, 83.9};
     size_t len[8], pos[8] = {};
