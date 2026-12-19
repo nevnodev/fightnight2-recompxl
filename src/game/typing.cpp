@@ -203,7 +203,22 @@ void TypingFrame(X86Context& ctx) {
 // controller 1's poll (test_pad.cpp): the keys held off while it is open, and L3 clicked while characters wait
 void TypingPad(input::Pad& pad) {
     static std::atomic<int64_t> s_click{0};  // when the current click began (0: none)
-    if (!Enabled() || !g_open || g_popup) return;
+    // after it closes, the key or button that closed it (Enter, A, START, B, Escape) is held off until let go: still
+    // down a frame later, it pressed the popup under the keyboard too, answering it with the entry not yet taken
+    static std::atomic<bool> s_held_over{false};
+    if (!Enabled() || g_popup) return;
+    if (!g_open) {
+        if (!s_held_over) return;
+        if (pad.buttons || pad.analog[0] > 0 || pad.analog[1] > 0) {
+            pad.buttons = 0;
+            std::memset(pad.analog, 0, sizeof(pad.analog));
+            pad.lx = pad.ly = pad.rx = pad.ry = 0;
+        } else {
+            s_held_over = false;
+        }
+        return;
+    }
+    s_held_over = true;
     if (pad.analog[1] > 128) g_cancel = NowMs();  // B: the keyboard's cancel (its TRIANGLE: the Xbox B)
     static const bool file_pad = std::getenv("FN2_PAD_FILE") != nullptr;  // tests: their taps are the pad's
     if (input::UsingKeyboard() && !file_pad) {  // the keys' bindings held off: the characters do the typing
