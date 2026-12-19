@@ -168,6 +168,10 @@ const PatchV kVirKB[] = {
 const PatchV kLanRules[] = {
     {0x9370, {0xae, 0x20, 0x5a, 0xae, 0x91, 0xb2, 0x92}, {0xae, 0x34, 0x5a, 0xae, 0x91, 0xb2, 0x92}},
     {0x93e6, {0xae, 0x67, 0xa2, 0x68, 0x49, 0x12}, {0x99, 0x00, 0xbf, 0x00, 0x00, 0x00}},
+    // A (ADVANCE, CROSS) in localEventHandler: playSound("confirm"), _SaveSettings() and back to the screen before.
+    // The rules screen is where the host waits, so A plays "error" and the handler ends (a branch to its end, 0x9237)
+    {0x8fa8, {0xa2, 0x4c, 0x5a, 0xb0, 0x43, 0x59, 0xb0, 0x4d, 0xa2, 0x4e, 0x41, 0xa2},
+     {0xa2, 0x64, 0x5a, 0xb0, 0x43, 0x99, 0x00, 0x00, 0x83, 0x02, 0x00, 0x00}},
 };
 
 // the title menu's popup flow (see the top): goPlayOnline from 0x31590, goOnline's tail, goCareer's body, B's case
@@ -872,13 +876,13 @@ Pop MenuPick(int row) {
     case Act::Lan: return Pop::Lan;
     case Act::LanHost:
         g_online = false;
-        LanRulesHost();  // the rules screen first; START there hosts (LanHostWait)
+        LanRulesHost();  // the rules screen: hosting starts there and the host waits on it
         return Pop::None;
     case Act::LanJoin: return net::LanJoin() ? Pop::WaitJoin : Pop::None;
     case Act::Host:
         net::OnlineStop();
         g_online = true;
-        LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
+        LanRulesHost();  // the rules screen: hosting on the server starts there and the host waits on it
         return Pop::None;
     case Act::Join: net::OnlineStop(); return AskList(0);
     case Act::Admin: return Pop::Admin;
@@ -1410,7 +1414,7 @@ void LanButton(int button) {
         if (button == 0) {
             g_next = Pop::None;
             g_online = false;
-            LanRulesHost();  // the rules screen first; START there hosts (LanHostWait)
+            LanRulesHost();  // the rules screen: hosting starts there and the host waits on it
         } else {
             g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
         }
@@ -1582,7 +1586,7 @@ void LanButton(int button) {
         if (button == 0) {
             g_next = Pop::None;
             g_online = true;
-            LanRulesHost();  // the rules screen first; START there hosts on the server (LanHostWait)
+            LanRulesHost();  // the rules screen: hosting on the server starts there and the host waits on it
         } else if (g_role >= 1) {
             g_next = Pop::JoinOrAdmin;
         } else {
@@ -2304,8 +2308,56 @@ bool LanHostWait() {
     return true;
 }
 
+// the rules screen came up (lan_rules.cpp): the host waits there, so hosting starts now, with no popup
+bool g_rules_hosting = false;
+bool g_rules_listed = false;
+void LanRulesHostStart() {
+    g_rules_hosting = g_rules_listed = false;
+    if (g_online) {
+        g_code.clear();
+        if (!net::OnlineHost(g_server_addr, LanRulesText())) {
+            Speak("Online play could not start.");
+            return;
+        }
+        Speak("Hosting. Sending your fight to the server.");
+    } else {
+        if (!net::LanHost(g_address)) {
+            Speak("LAN play could not start: the network port is in use.");
+            return;
+        }
+        Speak(("Hosting on the LAN. Waiting for a player to join." +
+               (g_address.empty() ? std::string() : " This PC: " + g_address + "."))
+                  .c_str());
+    }
+    g_rules_hosting = true;
+}
+// each frame on the rules screen while hosting: the server's answer said once
+void LanRulesHostTick() {
+    if (!g_rules_hosting || !g_online) return;
+    std::string name, code, why;
+    int players = 0;
+    const int st = net::OnlineState(name, players, code, why);
+    if (st < 0) {
+        Speak((why + ". Press B to go back.").c_str());
+        net::OnlineStop();
+        g_rules_hosting = false;
+    } else if (!code.empty() && code != g_code) {
+        g_code = code;
+        if (!g_rules_listed) Speak("Your fight is in the server's join list. Waiting for someone to join.");
+        g_rules_listed = true;
+    }
+}
+// the rules screen closed with no session: hosting ends
+void LanRulesHostStop() {
+    if (!g_rules_hosting) return;
+    g_rules_hosting = false;
+    if (g_online) net::OnlineStop();
+    else net::LanCancel();
+    Speak(g_online ? "Online play cancelled." : "LAN play cancelled.");
+}
+
 // the session began (netplay.cpp closes the popup): no popup up any more
-void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false; }
+void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false, g_rules_hosting = false; }
 // the reader (access_menu.cpp): our menu says its own rows (on a move: the row the focus manager has, next tick)
 bool OwnMenuUp() { return g_menu_shown; }
 void OwnMenuMoved() { g_moved = true; }

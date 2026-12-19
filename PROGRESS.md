@@ -22,6 +22,22 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - The host waits on the fight rules screen; A there no longer leaves it
+- NevEd: A or Enter on the host's rules screen took you back out of it; it should play the not-allowed sound, and
+  the rules screen is where the host waits for someone to join.
+- A on the Settings screen is its ADVANCE (CROSS): confirm, _SaveSettings, back. On the rules screen it now plays
+  "error" and the handler ends (settings.apt 0x8FA8, menus.cpp kLanRules). Hosting (LAN or the server) starts as the
+  screen comes up, said by the reader ("Hosting on the LAN. Waiting for a player to join.", or the server's join
+  list once it answers); every 5 frames the screen's own _SaveSettings is called, its values kept as the rules a
+  joiner gets (nothing saved). A join takes the host from the screen to Play Now's controller select (Hard Hits':
+  its own), as goPlayNow does on the title. B asks the game's own "undo all changes" question; YES goes back and
+  ends the hosting ("LAN play cancelled.").
+- Evidence: one copy: A three times gave PlayFeSfx error and the screen stayed; B, YES gave "LAN play cancelled.".
+  Two copies (fn2-online-b beside the first: the disc image and compiler hard-linked): host on the rules screen,
+  the other joined; both went to the corner select with the same epochs (the epoch-start "desync" is the known pads
+  block difference).
+- Next: private fights.
+
 ### 2026-12-19 - Rollback netcode: whole-memory rewind fails on the sound and streaming threads (3 attempts, stopped)
 - Goal (NevEd): rollback netcode in place of lockstep's input delay. Plan: rewind the game's memory to an old frame,
   run the frames again with the corrected inputs, render and sound held off.

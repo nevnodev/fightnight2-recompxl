@@ -1,7 +1,9 @@
-// LAN PLAY's fight rules: HOST opens the game's own Settings screen (screensfe/settings) in a LAN mode, and START there
-// keeps its first ten values (difficulty, rounds, round length, illegal blows, three knockdowns, saved by the bell, auto
-// recovery, cutman (TCC), KO moment, fight stoppage) as the session's rules instead of saving them; the host then waits
-// with those rules on its popup. The host's answer to a joiner carries them (netplay.cpp, LanHello). As the session's
+// LAN PLAY's fight rules: HOST opens the game's own Settings screen (screensfe/settings) in a LAN mode, and the host
+// waits on it: hosting starts as it comes up, A there only plays the error sound (menus.cpp's patch), and every few
+// frames the screen's _SaveSettings is called so its first ten values (difficulty, rounds, round length, illegal blows,
+// three knockdowns, saved by the bell, auto recovery, cutman (TCC), KO moment, fight stoppage) are the session's rules
+// instead of being saved. B (its own "undo all changes" question) goes back and ends the hosting; a joiner takes the
+// host from the screen straight to Play Now's controller select. The host's answer to a joiner carries them (netplay.cpp, LanHello). As the session's
 // first frame runs, each copy reads its own settings (FEA_LoadSettings, its values seen by pc_page.cpp's hooks), keeps
 // them, and applies them with the rules in place (FEA_SaveSettings only sets the values; the save to the disk is the
 // screen's own SavePoint, not called here). When the session ends the copy's own values go back.
@@ -28,6 +30,9 @@ namespace fn2 {
 std::string Screen();          // screens.cpp
 bool LanHostWait();            // menus.cpp: host and show the waiting popup at the next goPlayOnline
 void LanPopupTick(X86Context& ctx);  // menus.cpp: the online popups' typing and answers
+void LanRulesHostStart();            // menus.cpp: hosting from the rules screen, where the host waits
+void LanRulesHostTick();
+void LanRulesHostStop();
 namespace net {
 bool On();
 }
@@ -54,6 +59,9 @@ int g_rules[kRules + 1] = {0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0};  // the session's (
 bool g_have_rules = false;
 std::string g_own;       // this copy's own list, put back when the session ends
 bool g_restore = false;
+bool g_host_now = false;  // the rules screen came up: hosting starts at the next frame
+bool g_stop_now = false;  // it closed with no session: hosting ends
+bool g_capture = false;   // _SaveSettings called by us: the screen's values read as the rules, nothing else
 
 uint32_t Buf() {
     static uint32_t buf = 0;
@@ -141,6 +149,7 @@ void LanRulesValue(const std::string& key, uint32_t ptr, bool is_bool) {
 bool LanRulesSave(const std::string& text) {
     std::lock_guard<std::mutex> hold(g_lock);
     if (!g_mode) return false;
+    const bool quiet = g_capture;
     const size_t eq = text.find('=');
     size_t p = eq == std::string::npos ? 0 : eq + 1;
     for (int i = 0; i < 22 && p <= text.size(); i++) {
@@ -151,7 +160,14 @@ bool LanRulesSave(const std::string& text) {
         if (c == std::string::npos) break;
         p = c + 1;
     }
-    g_have_rules = g_saved = true;
+    g_have_rules = true;
+    if (quiet) {  // the rules as the screen has them now (each few frames while the host waits)
+        static std::string last;
+        if (text != last) LOGR("fn2: LAN rules on the screen (%s): %s", text.c_str(), Summary(g_rules).c_str());
+        last = text;
+        return true;
+    }
+    g_saved = true;
     LOGR("fn2: LAN rules kept (%s): %s", text.c_str(), Summary(g_rules).c_str());
     return true;
 }
@@ -162,11 +178,13 @@ void LanRulesScreen(const std::string& screen) {
     if (screen == "SETTINGS" && g_open) {
         g_open = g_asked = false;
         g_mode = true;
-        LOGR("fn2: LAN rules: the Settings screen sets the LAN fight's rules");
+        g_host_now = true;
+        LOGR("fn2: LAN rules: the Settings screen sets the LAN fight's rules; the host waits on it");
         return;
     }
     if (!g_mode || screen == "SETTINGS") return;
     g_mode = false;
+    if (!net::On()) g_stop_now = true;
     if (screen == "MAINMENU" && g_saved) g_wait_frames = 20;  // initGUI first
     LOGR("fn2: LAN rules screen closed (%s)", g_saved ? "rules kept, hosting" : "cancelled");
 }
@@ -203,6 +221,11 @@ std::string ReadOwn(X86Context& ctx) {
 
 // the session's first frame (netplay.cpp's LanEnter): our own values kept, the session's rules applied
 void LanRulesApply(X86Context& ctx) {
+    {  // the host was waiting on the rules screen: its values are the rules (read each few frames), the screen's
+       // own saving is not wanted from here on
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_mode = g_host_now = g_stop_now = false;
+    }
     ReadOwn(ctx);
     std::string own, mixed, summary;
     {
@@ -240,9 +263,12 @@ void LanRulesStart(X86Context& ctx) {
         hard = g_rules[kHardHits] != 0;
     }
     if (hard) {
-        CallAS(ctx, "clear", "_root.gMainScreen.m_mainMenu", {});
+        if (Screen() != "SETTINGS") CallAS(ctx, "clear", "_root.gMainScreen.m_mainMenu", {});
         const uint32_t r = CallAS(ctx, "changeMainScreen", "_root.gSM", {"screensfe/hhcontrollerselect"});
         LOGR("net: LAN: Hard Hits' controller select -> %X", r);
+    } else if (Screen() == "SETTINGS") {  // the host, from the rules screen: goPlayNow's own screen change
+        const uint32_t r = CallAS(ctx, "changeMainScreen", "_root.gSM", {"screensfe/controllerselect"});
+        LOGR("net: LAN: from the rules screen to Play Now's controller select -> %X", r);
     } else {
         const uint32_t r = CallAS(ctx, "goPlayNow", "_root.gMainScreen", {});
         LOGR("net: LAN: goPlayNow -> %X", r);
@@ -261,15 +287,31 @@ uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path) { return C
 // each title-menu pad update with no session (netplay.cpp)
 void LanRulesTick(X86Context& ctx) {
     LanPopupTick(ctx);
-    bool open = false, wait = false;
+    bool open = false, wait = false, host = false, stop = false, capture = false;
     std::string restore;
     {
         std::lock_guard<std::mutex> hold(g_lock);
+        host = g_host_now, stop = g_stop_now;
+        g_host_now = g_stop_now = false;
+        static int frames = 0;
+        capture = g_mode && Screen() == "SETTINGS" && ++frames % 5 == 0;
         const bool title = Screen() == "MAINMENU";
         if (g_restore && !net::On() && title) restore = g_own, g_restore = false;
         if (g_open && !g_asked && title) open = g_asked = true;
         if (g_wait_frames > 0 && --g_wait_frames == 0) wait = true;
     }
+    if (host) LanRulesHostStart();
+    if (stop) LanRulesHostStop();
+    if (capture) {  // the screen's values, as the rules a joiner gets
+        {
+            std::lock_guard<std::mutex> hold(g_lock);
+            g_capture = true;
+        }
+        CallAS(ctx, "_SaveSettings", "_root.gMainScreen", {});
+        std::lock_guard<std::mutex> hold(g_lock);
+        g_capture = false;
+    }
+    LanRulesHostTick();
     if (!restore.empty()) {
         CallAS(ctx, "callGF", "_root.gMainScreen", {"FEA_SaveSettings", restore.c_str()});
         const std::string now = ReadOwn(ctx);
