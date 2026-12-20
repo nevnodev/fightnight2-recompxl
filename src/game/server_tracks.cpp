@@ -247,7 +247,7 @@ void Sync(std::string host, uint16_t port) {
     g_signed_in = true;
     LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
          songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
-    CustomTracksRefresh();  // in their places now: a song playing finishes first
+    CustomTracksRefresh(true);  // in their places now, and one started at once
     if (fetched || removed)
         Note("This server's songs are downloaded. They play from now on.");
     else if (failed)

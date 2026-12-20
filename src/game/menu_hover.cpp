@@ -407,6 +407,7 @@ namespace fn2 {
 void TypingFrame(X86Context& ctx);  // typing.cpp
 void MenuLayerStep(X86Context& ctx);  // menu_layer.cpp
 void MyCornerStep(X86Context& ctx);   // custom_tracks_screen.cpp
+void CustomTracksStep(X86Context& ctx);  // custom_tracks.cpp
 }
 
 // 0x1D5010 (thiscall on the APT player): its update; typing's popup check and the pointer's row after it
@@ -416,5 +417,6 @@ X86_FUNC(sub_001D5010) {
     fn2::TypingFrame(ctx);
     fn2::MenuLayerStep(ctx);
     fn2::MyCornerStep(ctx);
+    fn2::CustomTracksStep(ctx);
     fn2::HoverStep(ctx);
 }

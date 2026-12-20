@@ -625,6 +625,7 @@ Built g_built[9];
 std::mutex g_shown_lock;  // g_shown, read by the now-playing hook on the game's thread
 
 bool g_composed = false;
+std::atomic<int> g_start_slot{-1};  // a place to start playing at the menus' next update (CustomTracksStep)
 std::mutex g_apply_lock;  // one Apply at a time
 std::atomic<int> g_wanted{0}, g_done{0};  // Refresh asks, its thread answers the latest
 
@@ -961,14 +962,43 @@ void CustomTracksSetOwn(const std::vector<OwnSong>& songs) {
 
 // the songs again as the settings and folders now want them (a song switched, a server's songs come or gone), on a
 // thread of its own: the latest ask wins
-void CustomTracksRefresh() {
+void CustomTracksRefresh(bool start_server) {
     if (!g_composed) return;
     const int ask = ++g_wanted;
-    std::thread([ask] {
+    std::thread([ask, start_server] {
         if (ask != g_wanted.load()) return;  // a newer ask follows
         Apply(false);
         g_done = ask;
+        if (!start_server) return;
+        for (const Wanted& w : AllSongs())  // the first song is a server's (Apply's order): its place started (CustomTracksStep)
+            if (w.server) {
+                g_start_slot = kFillOrder[0];
+                break;
+            }
     }).detach();
+}
+
+// the APT player's update (menu_hover.cpp; the menus only): a place's song started now when asked, the one playing
+// cut off. The menus' music manager (0x390C3C): +0 its stream set, +4 the place playing, +0x28 a stop asked, +0x30
+// playing; 0x17E5D0 stops it, 0x17F470 starts the place at +4 (as its own update does at a song's end, 0x17F7BD). Not
+// while the game holds the music (0x390890, 0x390892), and not when none is playing (the menus' music off)
+void CustomTracksStep(X86Context& ctx) {
+    const int slot = g_start_slot.exchange(-1);
+    if (slot < 0) return;
+    const uint32_t m = kernel::R32(0x390C3C);
+    if (!m || !kernel::R32(m) || kernel::G<uint8_t>(0x390890) || kernel::G<uint8_t>(0x390892) ||
+        kernel::G<uint8_t>(m + 0x28) || !kernel::G<uint8_t>(m + 0x30))
+        return;
+    if (int(kernel::R32(m + 4)) == slot) return;  // already the one playing
+    const uint32_t ecx = ctx.ecx;
+    ctx.ecx = m;
+    kernel::CallGuest(ctx, 0x17E5D0, {});
+    kernel::W32(m + 4, uint32_t(slot));
+    kernel::G<uint8_t>(m + 0x31) = 1;
+    ctx.ecx = m;
+    kernel::CallGuest(ctx, 0x17F470, {});
+    ctx.ecx = ecx;
+    LOGR("custom tracks: a server's song started at once (its place %d)", slot);
 }
 
 }  // namespace fn2
