@@ -60,7 +60,8 @@ extern const char* const kCustomTracksChoices[];
 const char* const kCustomTracksChoices[] = {"Off (the game's own songs)", "Custom songs only", "The game's songs and custom songs", nullptr};
 bool level_tracks = true;  // the setting: custom songs brought to the game's songs' loudness (Level)
 fs::path ServerTracksFolder();
-bool ServerTracksRandom(uint32_t& seed);  // server_tracks.cpp: its songs in a random order, the same until the next sign-in  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
+bool ServerTracksRandom(uint32_t& seed);
+void ServerTracksStart();  // server_tracks.cpp: a run before's downloaded songs deleted  // server_tracks.cpp: its songs in a random order, the same until the next sign-in  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
 
 namespace {
@@ -958,6 +959,7 @@ void Apply(bool at_start) {
 
 // after the disc is mounted, before the game starts: the archives composed, the songs put in their places
 void CustomTracksLoad() {
+    ServerTracksStart();
     kernel::Disc* disc = kernel::MountedDiscForChanges();
     if (!disc) {
         LOGW("custom tracks: the game is not a disc image, so custom tracks are off (folder installs come later)");

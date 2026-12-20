@@ -1,11 +1,10 @@
 // A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
-// 2), signing in to it downloads its songs (http://server:port/tracks/index.txt, a line a song: number, size,
-// modified, file name; then tracks/<number>) into "server tracks/<address>" beside the exe, and names that folder in
-// "server tracks/active.txt" once the player is signed in to an account there (ServerTracksSignedIn: the download
-// starts then, only songs new or changed since the last time). Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
-// player's own, and the game's own songs keep the places left. A server with its tracks off, signed in to, clears
-// active.txt if it named that server's folder. Only songs that changed are downloaded again; songs the server no
-// longer has are deleted from the folder.
+// 2), signing in to an account there (ServerTracksSignedIn) downloads its songs (http://server:port/tracks/index.txt,
+// a line a song: number, size, modified, file name; then tracks/<number>) into "server tracks/<address>" beside the
+// exe and names that folder in "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first
+// (at once: CustomTracksRefresh), then the player's own, and the game's own songs keep the places left. A server with
+// its tracks off clears active.txt. The songs are deleted when the player leaves the server, when the game ends and
+// when it starts (Wipe): they are for playing on the server, not for keeping.
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -42,6 +41,9 @@ static bool BadSock(Sock s) { return s < 0; }
 
 #include "app/app.h"
 #include "core/log.h"
+namespace kernel {
+void AtShutdown(void (*fn)());  // kernel.h (not included here: windows.h comes first, its min and max)
+}
 #include "game/custom_tracks.h"
 
 namespace fn2 {
@@ -64,6 +66,21 @@ uint32_t g_seed = 0;    // that order, one per sign-in
 fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
 fs::path Root() { return app::ExeDir() / "server tracks"; }
+
+// A server's songs are for playing on it, not for keeping (NevEd 2026-12-20): every server's folder deleted when the
+// player leaves it, when the game ends, and when it starts (a crash's leftovers). Songs already built into the game's
+// music are in memory, so a song playing goes on. The folder itself stays, empty (custom tracks sizes its music
+// memory by it).
+void Wipe() {
+    std::error_code ec;
+    int gone = 0;
+    for (const fs::directory_entry& f : fs::directory_iterator(Root(), ec)) {
+        std::error_code e2;
+        fs::remove_all(f.path(), e2);
+        gone++;
+    }
+    if (gone) LOGR("server tracks: the downloaded songs deleted");
+}
 
 std::string FolderName(const std::string& host, uint16_t port) {
     std::string out;
@@ -298,6 +315,7 @@ void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
             LOGR("server tracks: %s:%u turned its tracks off: the player's own again", host.c_str(), port);
             g_signed_in = false;
             CustomTracksRefresh(false, true);
+            Wipe();
             Note("This server no longer has its own songs. Yours play again.");
         }
         return;
@@ -341,11 +359,12 @@ void ServerTracksLeave() {
     const bool was = g_signed_in.exchange(false);
     const bool active = !ReadFile(Root() / "active.txt").empty();
     fs::remove(Root() / "active.txt", ec);
-    if (!was && !active) return;
+    if (!was && !active) return Wipe();
     LOGR("server tracks: the server left: the player's own songs again");
     // a server's song playing finishes, and its loading loops serve the next fight's loading once at most; then the
     // player's own (or the game's) and their own loops
     CustomTracksRefresh(false, true);
+    Wipe();
     Note("The server's songs are off. Your own play again.");
 }
 
@@ -354,6 +373,14 @@ bool ServerTracksRandom(uint32_t& seed) {
     std::lock_guard<std::mutex> hold(g_state_lock);
     seed = g_seed;
     return g_random;
+}
+
+// custom_tracks.cpp, at the start: what a run before left deleted, and deleted again when the game ends
+void ServerTracksStart() {
+    Wipe();
+    std::error_code ec;
+    fs::create_directories(Root(), ec);
+    kernel::AtShutdown([] { Wipe(); });
 }
 
 // menus.cpp, each tick: a note for the player (once), else empty
