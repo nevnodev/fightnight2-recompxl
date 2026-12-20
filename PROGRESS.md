@@ -22,6 +22,24 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - The arena reverb on punches and fight sounds (I3DL2 in the SDK mixer)
+- What the console did (logged with XBE_DSOUND_FX_LOG in fights, then XBE_FILES_LOG): EA's DSP image (13 effects)
+  runs an I3DL2 room reverb. The game sets it with IDirectSound_SetI3DL2Listener as a fight starts (room -1000,
+  roomHF -237, decay 1.19 s, HF ratio 0.79, reflections -1214 at 13 ms, reverb 300 at 30 ms, diffusion 50, density
+  100, HF reference 5000; the same at Staples and County Fairgrounds) and sends each mono 48 kHz voice to mix bin 11
+  (FXSEND_0) at its own level, -1100 to -4200 mB; bin 12 stays off, no SetI3DL2Source. SetFilter is always mode 1 with
+  an open filter. Effects 2-5 offset 0x20 ramp 1.0 to 0.8 at the listener set (not modelled).
+- Per venue: the venue's `audio/AEMS/<venue>.fx` (byte-identical on PS2 and Xbox; the Xbox opens it as the fight
+  loads) is EA's sound graph: per group gains and filter corners (10000 Hz at Staples, 9000 at the Fairgrounds). It
+  reaches DirectSound as the voices' levels and sends, which the mixer already took; only the reverb was missing.
+- SDK: `runtime/xdk/i3dl2_reverb.h`, an I3DL2 reverb (RoomHF shelf, predelay, early taps, allpass diffusion into an
+  8-line FDN with per-line HF damping, late energy normalised per setting); dsound.cpp feeds it each voice's level in
+  `GameInfo::reverb_send` (default -1, off: other games unchanged), scaled by `GameInfo::reverb_level`.
+  XBE_DSOUND_REVERB=0 leaves it out. Offline: an impulse decays 60 dB in 1.2 s. In a fight the send sits 7-13 dB
+  under the dry mix.
+- FN2: reverb_send 11, the `console_reverb` setting ("Arena reverb": off, as on the Xbox, +6 dB, +12 dB).
+- Next: NevEd's ears against the PS2; the effects 2-5 gain if it turns out to be the reverb's return.
+
 ### 2026-12-19 - Custom tracks change while the game runs; My Corner > CUSTOM TRACKS
 - sdk disc layer (345039a): Compose/SetPiece/Watch: music.big and intro.big are built from pieces at fixed places
   (the game reads their tables once, at 3.5 s), so a song is swapped later without the game noticing; a read at a

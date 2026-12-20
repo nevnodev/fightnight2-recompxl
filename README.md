@@ -95,6 +95,7 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **Smooth motion** | The game moves its fighters 50 times a second; turned on, the fights are drawn with frames in between, up to your frame rate cap: the camera and the ring glide at 144 or 240 frames a second. The game's speed is unchanged. |
 | **Sharper graphics** | Render scale up to 200%, MSAA up to 8x, FXAA or SMAA, sharpening, anisotropic filtering, enhanced textures, and sharp text and HUD. |
 | **PC Settings** | **F1** opens the settings window anywhere, over the game; the main ones are also in the game's own menus: **X** on Options and **X** on the pause menu. Saved in `settings.toml`. |
+| **Arena reverb** | Punches, the crowd and the ring sounds get the arena reverb the console's sound chip put on them, at the levels each venue sets; the **Arena reverb** setting (Game page) turns it off or up. |
 | **Achievements** | 10, for the Career's wins, knockouts and belts, a created champ, the fight store and a retirement, kept in `achievements.toml` beside the game. |
 | **Unlock everything** | One setting (the **Game** page) makes every venue, boxer, and Create Champ and fight store item available; your save keeps its own progress. |
 | **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl or the right mouse button blocks. WASD moves, Shift leans. |

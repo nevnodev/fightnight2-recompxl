@@ -39,6 +39,12 @@ extern const char* const kClassicLoadingChoices[];
 extern uint32_t custom_tracks;                          // custom_tracks.cpp
 extern const char* const kCustomTracksChoices[];
 extern uint32_t mouse_punch;                             // punch_input.cpp
+uint32_t console_reverb = 1;  // the arena reverb: 0 off, 1 as the game sets it, 2 and 3 stronger
+const char* const kConsoleReverbChoices[] = {"Off", "As on the Xbox", "Stronger (+6 dB)", "Much stronger (+12 dB)", nullptr};
+float ConsoleReverbLevel() {
+    static const float kLevels[] = {0.0f, 1.0f, 2.0f, 4.0f};
+    return kLevels[console_reverb < 4 ? console_reverb : 1];
+}
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
@@ -181,6 +187,9 @@ const app::GameInfo app::kGame = {
          "Your own songs, in the \"custom tracks\" folder beside the game (see the readme), in the menus, on the "
          "loading screens and in the ring entrances: off, alone, or with the game's own songs. Each song can be "
          "switched off in My Corner > CUSTOM TRACKS.", fn2::kCustomTracksChoices},
+        {"console_reverb", nullptr, &fn2::console_reverb, "Arena reverb",
+         "The reverb the game puts on punches, the crowd and the other fight sounds, set for each venue, as the "
+         "console's sound chip played it.", fn2::kConsoleReverbChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
@@ -214,6 +223,8 @@ const app::GameInfo app::kGame = {
         {"fight_store", "Dressed to Win", "Buy something in the fight store.", 10, "0=1"},
         {"hang_up", "Hang Them Up", "Retire a boxer at the end of a Career.", 25, "0=1"},
     },
+    .reverb_send = 11,  // EA's DSP image reads FXSEND_0 for its I3DL2 reverb: punches, crowd and venue sounds send there
+    .reverb_level = fn2::ConsoleReverbLevel,  // the console_reverb setting
     .squeeze_screen_programs = true,      // the 2D drawn by flat matrix programs (the fight's HUD, APT) kept 16:9 on a wider frame
     .edge_halves = true,                  // the knockdown vignette, drawn in halves from each edge to the middle, spans the frame
     .sharpen_2d = true,                   // the menus' TTF text, the HUD and the button pictures redrawn sharp (Settings::sharp_2d)
