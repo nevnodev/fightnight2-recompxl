@@ -1433,8 +1433,8 @@ Pop Answered(const std::vector<uint8_t>& a) {
             g_set_rollback = g_set_classic = g_set_tracks = -1;
             return Say(std::string("SETTINGS SAVED.") +
                            (tracks ? (g_server_flags2 & kf2Tracks
-                                          ? " PLAYERS GET THE SERVER'S SONGS WHEN THEY SIGN IN, AND HEAR THEM FROM THEIR NEXT START."
-                                          : " PLAYERS HEAR THEIR OWN SONGS AGAIN FROM THEIR NEXT START.")
+                                          ? " PLAYERS GET THE SERVER'S SONGS WHEN THEY CONNECT."
+                                          : " PLAYERS HEAR THEIR OWN SONGS AGAIN WHEN THEY CONNECT.")
                                    : ""),
                        Pop::Admin);
         }
