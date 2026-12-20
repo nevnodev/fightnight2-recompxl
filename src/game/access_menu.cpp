@@ -523,6 +523,10 @@ static int g_pick_key = -1;
 static int g_keys[MAX_KEYS];
 static char g_key_text[MAX_KEYS][MAX_TEXT];
 static int g_keys_n;
+// the boxer screen's first draw names each side's boxer after "GetBoxerArray?int=<side>" (weight class, then name),
+// and numbers them after ("UpdateBoxer?inboxer=14&side=0"): kept, so going back to the first boxer names him
+static int g_arr_side = -1;
+static char g_arr_text[2][MAX_TEXT * 2];
 
 static const char* KeyText(int key) {
     for (int i = 0; i < g_keys_n; i++)
@@ -573,15 +577,20 @@ static void FinishPicker(char* say, int cap) {
         if (!InPrev(g_items[i]) && !SeenBefore(i)) Append(say, cap, ". ", g_items[i]);
     // nothing new after up/down: another row with the same content, so read what was redrawn
     // or a boxer named like the one on the other side (only its name is redrawn, and that name is not new)
-    if (!say[0] && (g_batch == BATCH_MOVE || (g_batch == BATCH_CHANGE && g_pick_key >= 0 && !KeyText(g_pick_key))))
-        for (int i = 0; i < g_items_n; i++)
+    if (!say[0] && (g_batch == BATCH_MOVE || (g_batch == BATCH_CHANGE && g_pick_key >= 0 && !KeyText(g_pick_key)))) {
+        // a full redraw (the boxer screen's left/right) ends with the changed side drawn again, its weight class and
+        // name: only those, never the whole screen
+        const int from = g_items_n > 4 ? g_items_n - 2 : 0;
+        for (int i = from; i < g_items_n; i++)
             if (!SeenBefore(i)) Append(say, cap, ". ", g_items[i]);
+    }
     if (g_pick_key >= 0 && g_batch == BATCH_CHANGE) {
+        // a boxer or venue said before is said the same way again (a redraw can leave its weight class out)
         const char* known = KeyText(g_pick_key);
-        if (say[0])
+        if (known)
+            lstrcpynA(say, known, cap);
+        else if (say[0])
             KeepKeyText(g_pick_key, say);
-        else if (known)
-            Append(say, cap, "", known);
     }
     g_pick_key = -1;
     KeepAsPrev();
@@ -1071,8 +1080,20 @@ void MenuOnCommand(const char* cmd) {
         StartBatch(BATCH_MOVE, 900, say, sizeof(say));
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=leftright") || !lstrcmpA(cmd, "PlayFeSfx?id=bbbleftright")) {
         StartBatch(BATCH_CHANGE, 600, say, sizeof(say));
+        // the corner screen draws its arrow and config within a frame or two: read the move soon (the middle draws
+        // no config at all)
+        if (g_picker == PICK_CORNER) g_quiet_at = GetTickCount64() + 120;
         g_corner_cfg = 0;
         g_pick_key = -1;
+    } else if (StartsWith(cmd, "GetBoxerArray?int=") && g_batch == BATCH_SCREEN && g_picker == PICK_LIST) {
+        g_arr_side = ParseInt(cmd + 18) & 1;
+        g_arr_text[g_arr_side][0] = 0;
+    } else if (StartsWith(cmd, "UpdateBoxer?inboxer=") && g_batch == BATCH_SCREEN && g_picker == PICK_LIST) {
+        const char* side = cmd + 20;
+        while (*side && *side != '=') side++;
+        const int s = *side ? ParseInt(side + 1) & 1 : 0;
+        if (g_arr_text[s][0]) KeepKeyText(ParseInt(cmd + 20), g_arr_text[s]);
+        g_arr_side = -1;
     } else if (StartsWith(cmd, "UpdateBoxer?inboxer=") && g_batch == BATCH_CHANGE) {
         g_pick_key = ParseInt(cmd + 20);
     } else if (StartsWith(cmd, "GetVenuePFilename?venue=") && g_batch == BATCH_CHANGE) {
@@ -1244,6 +1265,8 @@ void MenuOnText(const char* id, const char* text_in) {
     }
     if (g_batch == BATCH_SCREEN) {
         if (g_picker && g_prev_n < MAX_BATCH && !InPrev(text)) Copy(g_prev[g_prev_n++], text);
+        if (g_picker == PICK_LIST && g_arr_side >= 0 && (int)lstrlenA(g_arr_text[g_arr_side]) < MAX_TEXT)
+            Append(g_arr_text[g_arr_side], sizeof g_arr_text[0], ". ", text);
         if (!HasDollar(id) && !profile_row) {
             // Storage: a profile's name drawn a second time is the highlighted one, said after the screen's name
             if (g_storage) {
@@ -1287,6 +1310,9 @@ void MenuOnText(const char* id, const char* text_in) {
             g_screen_spoken = 1;
         }
         g_quiet_at = now + 400;
+    } else if (picker == PICK_CORNER && (g_batch == BATCH_CHANGE || g_batch == BATCH_MOVE) && g_items_n &&
+               !lstrcmpA(g_items[g_items_n - 1], text)) {
+        // the corner screen draws its config text every frame: the same again does not hold the move open
     } else if (g_items_n < MAX_BATCH) {
         if (g_desc_screen && HasDollar(id)) KeepScrId(id, text);  // descriptions first drawn on a move
         Copy(g_items[g_items_n++], text);
