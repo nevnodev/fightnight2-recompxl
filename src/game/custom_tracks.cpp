@@ -983,13 +983,17 @@ void CustomTracksRefresh(bool start_server) {
 // playing; 0x17E5D0 stops it, 0x17F470 starts the place at +4 (as its own update does at a song's end, 0x17F7BD). Not
 // while the game holds the music (0x390890, 0x390892), and not when none is playing (the menus' music off)
 void CustomTracksStep(X86Context& ctx) {
+    if (std::getenv("FN2_TEST_START") && ++tick % 300 == 0) LOGR("TEMP step %d", tick);
     const int slot = g_start_slot.exchange(-1);
     if (slot < 0) return;
     const uint32_t m = kernel::R32(0x390C3C);
     if (!m || !kernel::R32(m) || kernel::G<uint8_t>(0x390890) || kernel::G<uint8_t>(0x390892) ||
-        kernel::G<uint8_t>(m + 0x28) || !kernel::G<uint8_t>(m + 0x30))
+        kernel::G<uint8_t>(m + 0x28) || !kernel::G<uint8_t>(m + 0x30)) {
+        LOGR("custom tracks: a server's song not started now (music %08X: set %08X, place %d, flags %u %u, stop %u, "
+             "playing %u)", m, m ? kernel::R32(m) : 0, m ? int(kernel::R32(m + 4)) : -2, kernel::G<uint8_t>(0x390890),
+             kernel::G<uint8_t>(0x390892), m ? kernel::G<uint8_t>(m + 0x28) : 0, m ? kernel::G<uint8_t>(m + 0x30) : 0);
         return;
-    if (int(kernel::R32(m + 4)) == slot) return;  // already the one playing
+    }
     const uint32_t ecx = ctx.ecx;
     ctx.ecx = m;
     kernel::CallGuest(ctx, 0x17E5D0, {});
