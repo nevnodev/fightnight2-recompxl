@@ -1,8 +1,8 @@
 // A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
 // 2), signing in to it downloads its songs (http://server:port/tracks/index.txt, a line a song: number, size,
 // modified, file name; then tracks/<number>) into "server tracks/<address>" beside the exe, and names that folder in
-// "server tracks/active.txt" once the player is signed in to an account there (ServerTracksSignedIn; the download
-// starts as the connection opens, so it is often done by then). Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
+// "server tracks/active.txt" once the player is signed in to an account there (ServerTracksSignedIn: the download
+// starts then, only songs new or changed since the last time). Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
 // player's own, and the game's own songs keep the places left. A server with its tracks off, signed in to, clears
 // active.txt if it named that server's folder. Only songs that changed are downloaded again; songs the server no
 // longer has are deleted from the folder.
@@ -55,6 +55,8 @@ std::atomic<bool> g_signed_in{false};  // a server's songs in use: synced and si
 std::mutex g_state_lock;
 std::string g_ready;    // the folder of the server connected to, downloaded and waiting for the sign-in
 bool g_auth = false;    // signed in to an account on the server connected to
+std::string g_host;     // the server connected to with its tracks on: downloaded from once signed in
+uint16_t g_port = 0;
 bool g_random = false;  // its owner wants its songs in a random order
 uint32_t g_seed = 0;    // that order, one per sign-in
 
@@ -281,10 +283,12 @@ void Activate() {
 
 // menus.cpp, connected to a server: its tracks fetched (on) or no longer used (off)
 void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
-    {  // a new connection: not signed in there yet
+    {  // a new connection: not signed in there yet; its songs downloaded once signed in (ServerTracksSignedIn)
         std::lock_guard<std::mutex> hold(g_state_lock);
         g_auth = false;
         g_ready.clear();
+        g_host = on ? host : std::string();
+        g_port = on ? port : 0;
     }
     if (!on) {
         std::error_code ec;
@@ -298,7 +302,20 @@ void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
         }
         return;
     }
-    if (g_busy.exchange(true)) return;
+}
+
+// menus.cpp: signed in to an account on the server connected to (random: its owner wants its songs shuffled); its
+// songs downloaded now (only new or changed ones), then in play
+void ServerTracksSignedIn(bool random) {
+    std::string host;
+    uint16_t port = 0;
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_auth = true;
+        g_random = random;
+        host = g_host, port = g_port;
+    }
+    if (host.empty() || !port || g_busy.exchange(true)) return;
     std::thread([host, port] {
 #ifdef _WIN32
         WSADATA wsa;
@@ -318,6 +335,7 @@ void ServerTracksLeave() {
         std::lock_guard<std::mutex> hold(g_state_lock);
         g_auth = false;
         g_ready.clear();
+        g_host.clear(), g_port = 0;
     }
     std::error_code ec;
     const bool was = g_signed_in.exchange(false);
@@ -329,16 +347,6 @@ void ServerTracksLeave() {
     // player's own (or the game's) and their own loops
     CustomTracksRefresh(false, true);
     Note("The server's songs are off. Your own play again.");
-}
-
-// menus.cpp: signed in to an account on the server connected to (random: its owner wants its songs shuffled)
-void ServerTracksSignedIn(bool random) {
-    {
-        std::lock_guard<std::mutex> hold(g_state_lock);
-        g_auth = true;
-        g_random = random;
-    }
-    Activate();
 }
 
 // custom_tracks.cpp: the server's songs in a random order (the same one until the next sign-in), with its seed
