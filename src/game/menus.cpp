@@ -1344,7 +1344,7 @@ Pop Answered(const std::vector<uint8_t>& a) {
             return Say("A CODE WAS SENT A MOMENT AGO. CHECK YOUR INBOX, OR TRY AGAIN IN " + std::to_string(wait) + " SECONDS.",
                        Pop::EnterOtp);
         return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::Servers);
-    case Ask::CheckOtp:  // (its own case: the sign-ins below go on to SetPw's, and from there to Welcomed)
+    case Ask::CheckOtp:
         g_entry.clear();
         if (st == kBadCode)
             return Say("THAT CODE IS NOT RIGHT, OR IT HAS RUN OUT. CHECK THE EMAIL, OR LEAVE IT EMPTY FOR A NEW ONE.", Pop::EnterOtp);
