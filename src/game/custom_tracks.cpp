@@ -754,7 +754,7 @@ std::string KeyOf(const Song& s) {
     std::error_code ec;
     for (const fs::path* p : {&s.full, &s.load1, &s.load2, &s.entrance}) {
         key += p->string() + "|";
-        if (!p->empty()) key += std::to_string(fs::last_write_time(*p, ec).time_since_epoch().count()) + "|";
+        if (!p->empty()) key += std::to_string(static_cast<long long>(fs::last_write_time(*p, ec).time_since_epoch().count())) + "|";  // libc++: an __int128 count
     }
     return key;
 }
