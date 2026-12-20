@@ -438,8 +438,8 @@ double Lufs(const Pcm& p) {
         a[1][0] = -2 * c2 / a02, a[1][1] = (1 - al2) / a02;
     }
     const size_t n = p.Frames();
-    std::vector<double> sq(n + 1, 0.0);
-    for (int ch = 0; ch < 2; ch++) {
+    std::vector<double> sq(n + 1, 0.0), sq1(n + 1, 0.0);
+    const auto chan = [&](int ch, std::vector<double>& out) {  // the two channels side by side
         double z[2][2] = {};
         for (size_t i = 0; i < n; i++) {
             double x = p.lr[i * 2 + ch] / 32768.0;
@@ -449,9 +449,13 @@ double Lufs(const Pcm& p) {
                 z[s][1] = b[s][2] * x - a[s][1] * y;
                 x = y;
             }
-            sq[i + 1] += x * x;
+            out[i + 1] = x * x;
         }
-    }
+    };
+    std::thread right([&] { chan(1, sq1); });
+    chan(0, sq);
+    right.join();
+    for (size_t i = 1; i <= n; i++) sq[i] += sq1[i];
     for (size_t i = 0; i < n; i++) sq[i + 1] += sq[i];
     const size_t blk = size_t(fs_ * 0.4), hop = size_t(fs_ * 0.1);
     std::vector<double> z;
@@ -499,21 +503,28 @@ void Level(Pcm& p, double db) {
         if (i >= ahead) run -= least[i - ahead];
         const float avg = float(run / double(std::min(i + 1, ahead)));
         g = std::min(avg, std::min(1.0f, g * up));
-        for (int c = 0; c < 2; c++) p.lr[2 * i + c] = Clamp16(int(std::lround(p.lr[2 * i + c] * gain * g)));
+        for (int c = 0; c < 2; c++) {  // rounded half away from zero, as lround (and quicker)
+            const float v = p.lr[2 * i + c] * gain * g;
+            p.lr[2 * i + c] = Clamp16(int(v + (v >= 0 ? 0.5f : -0.5f)));
+        }
     }
 }
 
 // the song to a loudness: the change it took (dB), or 0 when it has nothing to measure. The limiter takes a little of
 // a raise back, so a raise is tried again with that made up, up to three times
-double LevelTo(Pcm& p, double target) {
+double LevelTo(Pcm& p, double target, double* measured = nullptr) {
     const double lufs = Lufs(p);
+    if (measured) *measured = lufs;
     if (lufs <= -60) return 0;
     double db = std::clamp(target - lufs, -12.0, 12.0);
     for (int tries = 0; db > 0 && tries < 2; tries++) {
         Pcm once = p;
         Level(once, db);
         const double short_by = target - Lufs(once);
-        if (short_by < 0.2) break;
+        if (short_by < 0.2) {  // this try is the one: kept, not levelled again
+            p = std::move(once);
+            return db;
+        }
         db = std::min(db + short_by, 12.0);
     }
     Level(p, db);
@@ -720,6 +731,7 @@ bool ComposeArchive(kernel::Disc* disc, Archive& a) {
 std::mutex g_after_lock;
 std::function<void()> g_after_read[9];  // the slot's banks to put in after their next whole read
 std::atomic<bool> g_leaving{false};    // Apply is changing the places for a server left
+std::atomic<bool> g_start_first{false};  // Apply starts a server's first song as soon as its place is built
 
 // a read of a place's bank (Watch, before the read): its last piece read, the waiting banks put in shortly after
 void BankRead(kernel::Disc* disc, int slot, const char* bank, uint64_t pos, uint32_t len) {
@@ -832,8 +844,8 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     if (!Decode(s->full, full)) return false;
     double level_db = 0;  // the song's change to the game's loudness (level_tracks)
     if (level_tracks) {
-        const double lufs = Lufs(full);
-        level_db = LevelTo(full, kStockLufs);
+        double lufs = 0;
+        level_db = LevelTo(full, kStockLufs, &lufs);
         LOGR("custom tracks: %s measured %.1f LUFS: %+.1f dB to the game's %.1f", s->name.c_str(), lufs, level_db, kStockLufs);
         Dump(s->name + ".levelled", full);
     }
@@ -851,21 +863,27 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     if (!me || !ie || disc->Read(*me, g_music.stock[slot].at, orig.data(), 0x400) == 0 ||
         disc->Read(*ie, g_intro.stock[slot].at, iorig.data(), 0x400) == 0)
         return false;
+    // the entrance built beside the song's stream (it reads the song, unchanged from here)
+    auto entrance = std::make_shared<std::vector<uint8_t>>();
+    std::thread ent_build([&] {
+        Pcm ent;
+        if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
+        ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
+        if (level_tracks) LevelTo(ent, kStockEntranceLufs);  // then to the disc's entrance cuts' loudness
+        Dump(s->name + ".entrance-built", ent);
+        std::string ent_error;
+        if (!BuildStream(iorig, ent, *entrance, ent_error)) {
+            LOGW("custom tracks: %s entrance: %s", s->name.c_str(), ent_error.c_str());
+            entrance.reset();
+        }
+    });
     // (the place may hold an earlier custom stream: its header is one of the same shape, as good)
     auto stream = std::make_shared<std::vector<uint8_t>>();
-    if (!BuildStream(orig, full, *stream, error)) {
+    const bool built = BuildStream(orig, full, *stream, error);
+    ent_build.join();
+    if (!built) {
         LOGW("custom tracks: %s: %s", s->name.c_str(), error.c_str());
         return false;
-    }
-    Pcm ent;
-    if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
-    ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
-    if (level_tracks) LevelTo(ent, kStockEntranceLufs);  // then to the disc's entrance cuts' loudness
-    Dump(s->name + ".entrance-built", ent);
-    auto entrance = std::make_shared<std::vector<uint8_t>>();
-    if (!BuildStream(iorig, ent, *entrance, error)) {
-        LOGW("custom tracks: %s entrance: %s", s->name.c_str(), error.c_str());
-        entrance.reset();
     }
     // the loading loops: a song with one loop has it in both of its place's banks
     const fs::path loops[2] = {s->load1.empty() ? s->load2 : s->load1, s->load2.empty() ? s->load1 : s->load2};
@@ -938,14 +956,14 @@ void Apply(bool at_start) {
         if ((w.server || (mode && w.on)) && use.size() < 9) use.push_back(&w.song);
     // custom songs only: they fill every place, over again if fewer than nine
     for (size_t i = 0, n = use.size(); mode == 1 && n && use.size() < 9; i++) use.push_back(use[i % n]);
-    int changed = 0, songs = 0;
-    for (int i = 0; i < 9; i++) {
+    std::atomic<int> changed{0}, songs{0};
+    const auto one = [&](int i) {
         const int slot = kFillOrder[i];
         const Song* s = i < int(use.size()) ? use[size_t(i)] : nullptr;
         const std::string key = s ? KeyOf(*s) : std::string();
         if (key == g_built[slot].key) {
             songs += s != nullptr;
-            continue;
+            return;
         }
         if (Fill(disc, slot, s, at_start)) {
             g_built[slot].key = key;
@@ -955,10 +973,25 @@ void Apply(bool at_start) {
             g_built[slot].key.clear();
         }
         changed++;
+    };
+    // the first place first: a server's first song started as soon as it is built (g_start_first), not after all nine
+    // (about 4 s a song); then the rest side by side, each place its own
+    one(0);
+    if (g_start_first.exchange(false) && !use.empty() && all.size() && all[0].server) g_start_slot = kFillOrder[0];
+    {
+        std::atomic<int> next{1};
+        std::vector<std::thread> workers;
+        // (at the start one at a time: the music memory's size is worked out as they go)
+        const unsigned n = at_start ? 1u : std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
+        for (unsigned w = 0; w < n; w++)
+            workers.emplace_back([&] {
+                for (int i; (i = next++) < 9;) one(i);
+            });
+        for (std::thread& t : workers) t.join();
     }
-    if (changed)
-        LOGR("custom tracks: %d custom song%s in place, %d place%s changed in %.1f s", songs, songs == 1 ? "" : "s", changed,
-             changed == 1 ? "" : "s", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (const int c = changed.load(), n = songs.load(); c)
+        LOGR("custom tracks: %d custom song%s in place, %d place%s changed in %.1f s", n, n == 1 ? "" : "s", c,
+             c == 1 ? "" : "s", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 
 }  // namespace
@@ -1021,15 +1054,11 @@ void CustomTracksRefresh(bool start_server, bool leaving) {
     std::thread([ask, start_server, leaving] {
         if (ask != g_wanted.load()) return;  // a newer ask follows
         g_leaving = leaving;
+        g_start_first = start_server;  // the first song a server's (Apply's order): its place started (CustomTracksStep)
         Apply(false);
         g_leaving = false;
+        g_start_first = false;
         g_done = ask;
-        if (!start_server) return;
-        for (const Wanted& w : AllSongs())  // the first song is a server's (Apply's order): its place started (CustomTracksStep)
-            if (w.server) {
-                g_start_slot = kFillOrder[0];
-                break;
-            }
     }).detach();
 }
 
