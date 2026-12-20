@@ -59,7 +59,7 @@ uint32_t custom_tracks = 2;  // the setting: 0 the game's songs only, 1 custom s
 extern const char* const kCustomTracksChoices[];
 const char* const kCustomTracksChoices[] = {"Off (the game's own songs)", "Custom songs only", "The game's songs and custom songs", nullptr};
 bool level_tracks = true;  // the setting: custom songs brought to the game's songs' loudness (Level)
-fs::path ServerTracksFolder();
+std::vector<fs::path> ServerTracksFiles();  // server_tracks.cpp: the songs of the server signed in to, in memory (fn2mem/...)
 bool ServerTracksRandom(uint32_t& seed);
 void ServerTracksStart();  // server_tracks.cpp: a run before's downloaded songs deleted  // server_tracks.cpp: its songs in a random order, the same until the next sign-in  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
@@ -533,14 +533,13 @@ fs::path Folder() {
     return {};
 }
 
-std::vector<Song> FindSongs(const fs::path& dir) {
+// files into songs: a song's own file and its loops and entrance by name
+std::vector<Song> SongsOf(const std::vector<fs::path>& files) {
     std::map<std::string, Song> songs;  // by lower-case name: in name order
-    std::error_code ec;
-    for (const fs::directory_entry& f : fs::directory_iterator(dir, ec)) {
-        if (!f.is_regular_file(ec)) continue;
-        const std::string ext = Lower(f.path().extension().string());
+    for (const fs::path& path : files) {
+        const std::string ext = Lower(path.extension().string());
         if (ext != ".mp3" && ext != ".flac" && ext != ".wav") continue;
-        std::string stem = f.path().stem().string(), part;
+        std::string stem = path.stem().string(), part;
         const size_t dot = stem.rfind('.');
         if (dot != std::string::npos) {
             const std::string tail = Lower(stem.substr(dot + 1));
@@ -551,7 +550,7 @@ std::vector<Song> FindSongs(const fs::path& dir) {
         }
         Song& s = songs[Lower(stem)];
         if (s.name.empty()) s.name = stem;
-        (part == "load1" ? s.load1 : part == "load2" ? s.load2 : part == "entrance" ? s.entrance : s.full) = f.path();
+        (part == "load1" ? s.load1 : part == "load2" ? s.load2 : part == "entrance" ? s.entrance : s.full) = path;
     }
     std::vector<Song> out;
     for (auto& [key, s] : songs) {
@@ -563,6 +562,14 @@ std::vector<Song> FindSongs(const fs::path& dir) {
         out.push_back(std::move(s));
     }
     return out;
+}
+
+std::vector<Song> FindSongs(const fs::path& dir) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    for (const fs::directory_entry& f : fs::directory_iterator(dir, ec))
+        if (f.is_regular_file(ec)) files.push_back(f.path());
+    return SongsOf(files);
 }
 
 // FN2_CUSTOM_TRACKS_DUMP=<folder> (tests): each file as read, a .wav there, to check the reading without the game
@@ -776,9 +783,8 @@ struct Wanted {
 };
 std::vector<Wanted> AllSongs() {
     std::vector<Wanted> all;
-    const fs::path own = Folder(), server = ServerTracksFolder();
-    if (!server.empty())
-        for (Song& s : FindSongs(server)) all.push_back({std::move(s), true, true});
+    const fs::path own = Folder();
+    for (Song& s : SongsOf(ServerTracksFiles())) all.push_back({std::move(s), true, true});
     if (uint32_t seed = 0; ServerTracksRandom(seed) && all.size() > 1) {  // its owner's random order (one a sign-in)
         std::mt19937 pick(seed);
         std::shuffle(all.begin(), all.end(), pick);
@@ -977,9 +983,8 @@ void CustomTracksLoad() {
             if (bank) disc->Watch(Path(bank), [disc, k, bank](uint64_t pos, uint32_t len) { BankRead(disc, k, bank, pos, len); });
         }
     g_composed = true;
-    // room for loops that come later (a server's, a song switched on) when there are custom songs to be had
-    std::error_code ec;
-    if (!Folder().empty() || fs::is_directory(app::ExeDir() / "server tracks", ec)) g_music_pool = kMusicPool + kPoolMore;
+    // room for loops that come later (a server's, at any sign-in; a song switched on)
+    g_music_pool = kMusicPool + kPoolMore;
     Apply(true);
     if (g_music_pool != kMusicPool)
         LOGR("custom tracks: music memory %u KB (the game's %u KB) for the loading loops", g_music_pool >> 10, kMusicPool >> 10);

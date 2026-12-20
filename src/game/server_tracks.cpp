@@ -1,10 +1,9 @@
 // A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
-// 2), signing in to an account there (ServerTracksSignedIn) downloads its songs (http://server:port/tracks/index.txt,
-// a line a song: number, size, modified, file name; then tracks/<number>) into "server tracks/<address>" beside the
-// exe and names that folder in "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first
-// (at once: CustomTracksRefresh), then the player's own, and the game's own songs keep the places left. A server with
-// its tracks off clears active.txt. The songs are deleted when the player leaves the server, when the game ends and
-// when it starts (Wipe): they are for playing on the server, not for keeping.
+// 2), signing in to an account there (ServerTracksSignedIn) downloads its songs into memory, never to the drive
+// (http://server:port/tracks/index.txt, a line a song: number, size, modified, file name; then tracks/<number>).
+// Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the player's own, and
+// the game's own songs keep the places left. They are dropped when the player leaves the server or the game ends: they
+// are for playing on the server, not for keeping (NevEd 2026-12-20).
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -41,9 +40,6 @@ static bool BadSock(Sock s) { return s < 0; }
 
 #include "app/app.h"
 #include "core/log.h"
-namespace kernel {
-void AtShutdown(void (*fn)());  // kernel.h (not included here: windows.h comes first, its min and max)
-}
 #include "game/custom_tracks.h"
 
 namespace fn2 {
@@ -55,7 +51,6 @@ std::mutex g_note_lock;
 std::string g_note;  // what to tell the player when it is done (ServerTracksNote)
 std::atomic<bool> g_signed_in{false};  // a server's songs in use: synced and signed in to it this run
 std::mutex g_state_lock;
-std::string g_ready;    // the folder of the server connected to, downloaded and waiting for the sign-in
 bool g_auth = false;    // signed in to an account on the server connected to
 std::string g_host;     // the server connected to with its tracks on: downloaded from once signed in
 uint16_t g_port = 0;
@@ -65,27 +60,33 @@ uint32_t g_seed = 0;    // that order, one per sign-in
 // a UTF-8 name as a path
 fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
-fs::path Root() { return app::ExeDir() / "server tracks"; }
+// A server's songs are for playing on it, not for keeping (NevEd 2026-12-20): they are downloaded into memory and
+// never written to the drive. Custom tracks see them as paths under "fn2mem/<sign-in>/" (ServerTracksFiles) and read
+// their bytes from here (ServerTracksBytes). Gone when the player leaves the server; songs already built into the
+// game's music are its own copies, so a song playing goes on.
+using Bytes = std::shared_ptr<const std::vector<uint8_t>>;
+struct MemSong {
+    fs::path path;
+    Bytes bytes;
+};
+std::vector<MemSong> g_ready;  // downloaded from the server connected to, waiting for the sign-in (g_state_lock)
+std::vector<MemSong> g_songs;  // in use (g_state_lock)
+int g_gen = 0;                 // each download's own paths, so custom tracks build changed songs again
+const fs::path kMem = "fn2mem";
 
-// A server's songs are for playing on it, not for keeping (NevEd 2026-12-20): every server's folder deleted when the
-// player leaves it, when the game ends, and when it starts (a crash's leftovers). Songs already built into the game's
-// music are in memory, so a song playing goes on. The folder itself stays, empty (custom tracks sizes its music
-// memory by it).
+// the songs dropped from memory; a "server tracks" folder an older version left on the drive deleted
 void Wipe() {
-    std::error_code ec;
-    int gone = 0;
-    for (const fs::directory_entry& f : fs::directory_iterator(Root(), ec)) {
-        std::error_code e2;
-        fs::remove_all(f.path(), e2);
-        gone++;
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_ready.clear();
+        g_songs.clear();
     }
-    if (gone) LOGR("server tracks: the downloaded songs deleted");
-}
-
-std::string FolderName(const std::string& host, uint16_t port) {
-    std::string out;
-    for (char c : host) out += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-') ? c : '_';
-    return out + "_" + std::to_string(port);
+    std::error_code ec;
+    const fs::path old = app::ExeDir() / "server tracks";
+    if (fs::exists(old, ec)) {
+        fs::remove_all(old, ec);
+        LOGR("server tracks: the songs an older version kept on the drive deleted");
+    }
 }
 
 // a GET over plain HTTP (the server's own file port); the body to sink, false on any failure
@@ -203,13 +204,6 @@ std::vector<Entry> Parse(const std::string& text) {
     return out;
 }
 
-std::string ReadFile(const fs::path& p) {
-    std::ifstream f(p, std::ios::binary);
-    std::ostringstream s;
-    s << f.rdbuf();
-    return s.str();
-}
-
 void Note(const std::string& text) {
     std::lock_guard<std::mutex> hold(g_note_lock);
     g_note = text;
@@ -217,10 +211,8 @@ void Note(const std::string& text) {
 
 void Activate();
 
+// the server's songs into memory, whole each sign-in
 void Sync(std::string host, uint16_t port) {
-    const fs::path dir = Root() / FolderName(host, port);
-    std::error_code ec;
-    fs::create_directories(dir, ec);
     std::string index, error;
     if (!Get(host, port, "/tracks/index.txt", [&](const char* d, size_t n) { return index.append(d, n), index.size() < (1 << 20); },
              error)) {
@@ -228,102 +220,84 @@ void Sync(std::string host, uint16_t port) {
         return;
     }
     const std::vector<Entry> songs = Parse(index);
-    const std::vector<Entry> had = Parse(ReadFile(dir / "index.txt"));
-    int fetched = 0, failed = 0;
+    int gen;
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        gen = ++g_gen;
+    }
+    std::vector<MemSong> got_songs;
+    int failed = 0;
+    uint64_t total = 0;
     for (const Entry& e : songs) {
-        const fs::path to = dir / U8(e.name);
-        bool same = false;
-        for (const Entry& h : had)
-            if (h.name == e.name && h.size == e.size && h.modified == e.modified) same = true;
-        if (same && fs::is_regular_file(to, ec) && fs::file_size(to, ec) == e.size) continue;
-        fs::path part = to;
-        part += ".part";
-        std::ofstream out(part, std::ios::binary | std::ios::trunc);
-        uint64_t got = 0;
-        const bool ok = out && Get(host, port, "/tracks/" + std::to_string(e.number),
-                                   [&](const char* d, size_t n) {
-                                       got += n;
-                                       out.write(d, std::streamsize(n));
-                                       return bool(out) && got <= e.size;
-                                   },
-                                   error);
-        out.close();
-        if (!ok || got != e.size) {
-            LOGW("server tracks: %s: %s", e.name.c_str(), ok ? "cut short" : error.c_str());
-            fs::remove(part, ec);
+        if (e.size > (256u << 20) || total + e.size > (1024ull << 20)) {  // a song over 256 MB, or over 1 GB in all
+            LOGW("server tracks: %s: too big to hold in memory", e.name.c_str());
             failed++;
             continue;
         }
-        fs::rename(part, to, ec);
-        if (ec) {
-            fs::remove(to, ec);
-            fs::rename(part, to, ec);
+        auto bytes = std::make_shared<std::vector<uint8_t>>();
+        bytes->reserve(size_t(e.size));
+        const bool ok = Get(host, port, "/tracks/" + std::to_string(e.number),
+                            [&](const char* d, size_t n) {
+                                bytes->insert(bytes->end(), d, d + n);
+                                return bytes->size() <= e.size;
+                            },
+                            error);
+        if (!ok || bytes->size() != e.size) {
+            LOGW("server tracks: %s: %s", e.name.c_str(), ok ? "cut short" : error.c_str());
+            failed++;
+            continue;
         }
-        fetched++;
+        total += e.size;
+        got_songs.push_back({kMem / std::to_string(gen) / U8(e.name), std::move(bytes)});
     }
-    // songs the server no longer has
-    int removed = 0;
-    for (const fs::directory_entry& f : fs::directory_iterator(dir, ec)) {
-        if (!f.is_regular_file(ec) || f.path().filename() == "index.txt") continue;
-        bool keep = false;
-        for (const Entry& e : songs)
-            if (f.path().filename() == U8(e.name)) keep = true;
-        if (!keep) fs::remove(f.path(), ec), removed++;
-    }
-    if (!failed) std::ofstream(dir / "index.txt", std::ios::binary) << index;
-    LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
-         songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
+    LOGR("server tracks: %zu of %zu song file%s from %s:%u into memory (%.1f MB)", got_songs.size(), songs.size(),
+         songs.size() == 1 ? "" : "s", host.c_str(), port, double(total) / (1 << 20));
     if (failed) Note("Some of this server's songs could not be downloaded. They are tried again at the next sign-in.");
     {
         std::lock_guard<std::mutex> hold(g_state_lock);
-        g_ready = FolderName(host, port);
+        if (!g_auth) return;  // left, or connected elsewhere, while it downloaded
+        g_ready = std::move(got_songs);
     }
     Activate();
 }
 
 // downloaded and signed in: the server's songs in their places now, and one started at once
 void Activate() {
-    std::string folder;
+    size_t n = 0;
     {
         std::lock_guard<std::mutex> hold(g_state_lock);
-        if (!g_auth || g_ready.empty()) return;
-        folder.swap(g_ready);
+        if (!g_auth) return;
+        g_songs = std::move(g_ready);
+        g_ready.clear();
+        n = g_songs.size();
         g_seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1u;
     }
-    std::ofstream(Root() / "active.txt", std::ios::binary) << folder;
     g_signed_in = true;
-    LOGR("server tracks: signed in: %s's songs in use%s", folder.c_str(), g_random ? ", in a random order" : "");
+    LOGR("server tracks: signed in: %zu song file%s in use%s", n, n == 1 ? "" : "s", g_random ? ", in a random order" : "");
     CustomTracksRefresh(true);
 }
 
 }  // namespace
 
-// menus.cpp, connected to a server: its tracks fetched (on) or no longer used (off)
+// menus.cpp, connected to a server: its songs downloaded once signed in (on), or none from it (off)
 void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
-    {  // a new connection: not signed in there yet; its songs downloaded once signed in (ServerTracksSignedIn)
+    {  // a new connection: not signed in there yet
         std::lock_guard<std::mutex> hold(g_state_lock);
         g_auth = false;
         g_ready.clear();
         g_host = on ? host : std::string();
         g_port = on ? port : 0;
     }
-    if (!on) {
-        std::error_code ec;
-        const std::string active = ReadFile(Root() / "active.txt");
-        if (!active.empty() && active == FolderName(host, port)) {
-            fs::remove(Root() / "active.txt", ec);
-            LOGR("server tracks: %s:%u turned its tracks off: the player's own again", host.c_str(), port);
-            g_signed_in = false;
-            CustomTracksRefresh(false, true);
-            Wipe();
-            Note("This server no longer has its own songs. Yours play again.");
-        }
-        return;
+    if (!on && g_signed_in.exchange(false)) {
+        LOGR("server tracks: %s:%u has its tracks off: the player's own again", host.c_str(), port);
+        CustomTracksRefresh(false, true);
+        Wipe();
+        Note("This server no longer has its own songs. Yours play again.");
     }
 }
 
 // menus.cpp: signed in to an account on the server connected to (random: its owner wants its songs shuffled); its
-// songs downloaded now (only new or changed ones), then in play
+// songs downloaded into memory now, then in play
 void ServerTracksSignedIn(bool random) {
     std::string host;
     uint16_t port = 0;
@@ -347,19 +321,14 @@ void ServerTracksSignedIn(bool random) {
     }).detach();
 }
 
-// menus.cpp, the server left (LEAVE ... YES): its songs no longer used; the player's own from the next start
+// menus.cpp, the server left (LEAVE ... YES): its songs dropped from memory, the player's own (or the game's) again
 void ServerTracksLeave() {
     {
         std::lock_guard<std::mutex> hold(g_state_lock);
         g_auth = false;
-        g_ready.clear();
         g_host.clear(), g_port = 0;
     }
-    std::error_code ec;
-    const bool was = g_signed_in.exchange(false);
-    const bool active = !ReadFile(Root() / "active.txt").empty();
-    fs::remove(Root() / "active.txt", ec);
-    if (!was && !active) return Wipe();
+    if (!g_signed_in.exchange(false)) return Wipe();
     LOGR("server tracks: the server left: the player's own songs again");
     // a server's song playing finishes, and its loading loops serve the next fight's loading once at most; then the
     // player's own (or the game's) and their own loops
@@ -375,13 +344,8 @@ bool ServerTracksRandom(uint32_t& seed) {
     return g_random;
 }
 
-// custom_tracks.cpp, at the start: what a run before left deleted, and deleted again when the game ends
-void ServerTracksStart() {
-    Wipe();
-    std::error_code ec;
-    fs::create_directories(Root(), ec);
-    kernel::AtShutdown([] { Wipe(); });
-}
+// custom_tracks.cpp, at the start: a folder of songs an older version kept deleted
+void ServerTracksStart() { Wipe(); }
 
 // menus.cpp, each tick: a note for the player (once), else empty
 std::string ServerTracksNote() {
@@ -391,15 +355,22 @@ std::string ServerTracksNote() {
     return out;
 }
 
-// custom_tracks.cpp: the folder of the server signed in to (this run) with its tracks on, else empty
-fs::path ServerTracksFolder() {
-    if (!g_signed_in) return {};  // not signed in to it this time: off line, the player's own setting alone
-    std::string active = ReadFile(Root() / "active.txt");
-    while (!active.empty() && (active.back() == '\n' || active.back() == '\r' || active.back() == ' ')) active.pop_back();
-    if (active.empty() || active.find_first_of("/\\") != std::string::npos || active[0] == '.') return {};
-    std::error_code ec;
-    const fs::path dir = Root() / active;
-    return fs::is_directory(dir, ec) ? dir : fs::path();
+// custom_tracks.cpp: the songs of the server signed in to, as paths under fn2mem/ (none when not signed in)
+std::vector<fs::path> ServerTracksFiles() {
+    std::vector<fs::path> out;
+    if (!g_signed_in) return out;
+    std::lock_guard<std::mutex> hold(g_state_lock);
+    for (const MemSong& m : g_songs) out.push_back(m.path);
+    return out;
+}
+
+// custom_tracks_decode.cpp: a server song's bytes by its fn2mem/ path; null for any other path
+std::shared_ptr<const std::vector<uint8_t>> ServerTracksBytes(const fs::path& p) {
+    if (p.empty() || *p.begin() != kMem) return nullptr;
+    std::lock_guard<std::mutex> hold(g_state_lock);
+    for (const MemSong& m : g_songs)
+        if (m.path == p) return m.bytes;
+    return nullptr;
 }
 
 }  // namespace fn2

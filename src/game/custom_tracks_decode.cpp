@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <memory>
 #include <vector>
 
 #include "game/custom_tracks.h"
@@ -43,11 +44,15 @@ void Keep(const int16_t* s, uint64_t frames, uint32_t channels, Pcm& out) {
 }
 }  // namespace
 
+std::shared_ptr<const std::vector<uint8_t>> ServerTracksBytes(const std::filesystem::path& p);  // server_tracks.cpp
+
 bool DecodeAudio(const std::filesystem::path& path, Pcm& out, std::string& error) {
     std::string ext = path.extension().string();
     for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
-    std::vector<uint8_t> bytes;
-    if (!ReadFile(path, bytes)) return error = "can't read the file", false;
+    std::vector<uint8_t> own;
+    const std::shared_ptr<const std::vector<uint8_t>> mem = ServerTracksBytes(path);  // a server's song, in memory
+    if (!mem && !ReadFile(path, own)) return error = mem ? "" : "can't read the file", false;
+    const std::vector<uint8_t>& bytes = mem ? *mem : own;
     unsigned channels = 0, rate = 0;
     drmp3_uint64 frames = 0;
     bool ok = false;
