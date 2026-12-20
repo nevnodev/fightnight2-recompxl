@@ -35,6 +35,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <map>
@@ -483,7 +484,9 @@ namespace {
 // (kernel::Disc::Compose) with every place at a fixed spot kCap apart, its table entry kCap long: a place's stream is
 // then changed on its own (SetPiece) without moving the others. A new stream waits (pending) until the game next starts
 // reading that place from its beginning (Watch), so a song or entrance playing goes on to its end as it was; a place
-// not playing changes at its next start. The loading loops' banks are read whole when a fight loads: replaced at once.
+// not playing changes at its next start. The loading loops' banks (read whole when a fight loads: the loop of the song
+// last playing) change with the song's place in music.big, so a song playing on keeps its own loops for the fight it
+// leads into (NevEd 2026-12-19: still tippin playing on had Fabolous's loop).
 // The game's own streams stay on the disc image (pieces read from it), so composing costs no memory.
 constexpr uint32_t kHead = 0x1000;      // the table's room
 constexpr uint32_t kCap = 0x0E000000;   // a place's room: 224 MB, 17 minutes of a 48 kHz song
@@ -496,6 +499,7 @@ struct Archive {
     std::mutex lock;
     std::shared_ptr<const std::vector<uint8_t>> pending[9];  // to put in at that place's next start (null: none)
     bool pending_stock[9] = {};                              // ... or the game's own back
+    std::function<void()> then[9];                           // done as it goes in (the banks, the names)
 };
 Archive g_music{"music.big"}, g_intro{"intro.big"};
 std::shared_ptr<const std::vector<uint8_t>> g_stock_bank[9][2];  // the disc's banks, to put back
@@ -565,13 +569,19 @@ bool ComposeArchive(kernel::Disc* disc, Archive& a) {
         const int index = int((pos - kHead) / kCap);
         for (int k = 0; k < 9; k++) {
             if (ap->at_slot[k] != index) continue;
-            std::lock_guard<std::mutex> hold(ap->lock);
-            if (!ap->pending[k] && !ap->pending_stock[k]) return;
-            kernel::DiscPiece piece = ap->stock[k];
-            if (ap->pending[k]) piece.size = uint32_t(ap->pending[k]->size()), piece.bytes = ap->pending[k];
-            disc->SetPiece(Path(ap->file), size_t(1 + index), piece);
-            ap->pending[k].reset();
-            ap->pending_stock[k] = false;
+            std::function<void()> then;
+            {
+                std::lock_guard<std::mutex> hold(ap->lock);
+                if (!ap->pending[k] && !ap->pending_stock[k]) return;
+                kernel::DiscPiece piece = ap->stock[k];
+                if (ap->pending[k]) piece.size = uint32_t(ap->pending[k]->size()), piece.bytes = ap->pending[k];
+                disc->SetPiece(Path(ap->file), size_t(1 + index), piece);
+                ap->pending[k].reset();
+                ap->pending_stock[k] = false;
+                then = std::move(ap->then[k]);
+                ap->then[k] = nullptr;
+            }
+            if (then) then();
             LOGR("custom tracks: %s, %s: the new one in", ap->file, kSlots[k].asf);
             return;
         }
@@ -579,10 +589,16 @@ bool ComposeArchive(kernel::Disc* disc, Archive& a) {
     return true;
 }
 
-void Pend(Archive& a, int slot, std::shared_ptr<const std::vector<uint8_t>> bytes) {
-    std::lock_guard<std::mutex> hold(a.lock);
-    a.pending[slot] = std::move(bytes);
-    a.pending_stock[slot] = !a.pending[slot];
+// at the start (nothing playing yet) then is done at once
+void Pend(Archive& a, int slot, std::shared_ptr<const std::vector<uint8_t>> bytes, std::function<void()> then = nullptr,
+          bool at_start = false) {
+    {
+        std::lock_guard<std::mutex> hold(a.lock);
+        a.pending[slot] = std::move(bytes);
+        a.pending_stock[slot] = !a.pending[slot];
+        a.then[slot] = at_start ? nullptr : then;
+    }
+    if (at_start && then) then();
 }
 
 // the player's own songs switched off (My Corner > CUSTOM TRACKS), by lower-case name: "custom tracks off.txt"
@@ -634,13 +650,17 @@ std::string KeyOf(const Song& s) {
 bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     const Slot& place = kSlots[slot];
     if (!s) {
-        Pend(g_music, slot, nullptr);
+        {
+            std::lock_guard<std::mutex> hold(g_shown_lock);
+            g_shown[slot] = {};
+        }
+        Pend(g_music, slot, nullptr, [disc, slot] {
+            const Slot& place = kSlots[slot];
+            for (int b = 0; b < 2; b++)
+                if (g_stock_bank[slot][b]) disc->Replace(Path(b ? place.bank2 : place.bank1), g_stock_bank[slot][b]);
+        }, at_start);
         Pend(g_intro, slot, nullptr);
-        for (int b = 0; b < 2; b++)
-            if (g_stock_bank[slot][b]) disc->Replace(Path(b ? place.bank2 : place.bank1), g_stock_bank[slot][b]);
-        std::lock_guard<std::mutex> hold(g_shown_lock);
-        g_shown[slot] = {};
-        LOGR("custom tracks: %s is the game's own again", place.asf);
+        LOGR("custom tracks: %s is the game's own again%s", place.asf, at_start ? "" : " (as its place next starts)");
         return true;
     }
     Pcm full;
@@ -677,6 +697,7 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     // the loading loops: a song with one loop has it in both of its place's banks
     const fs::path loops[2] = {s->load1.empty() ? s->load2 : s->load1, s->load2.empty() ? s->load1 : s->load2};
     int loops_done = 0;
+    std::shared_ptr<const std::vector<uint8_t>> banks[2];
     for (int b = 0; b < 2; b++) {
         const char* bank = b ? place.bank2 : place.bank1;
         if (!bank || !g_stock_bank[slot][b]) continue;
@@ -704,20 +725,25 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
                 }
             }
         }
-        disc->Replace(Path(bank), use);
+        banks[b] = use;
     }
-    Pend(g_music, slot, stream);
-    if (entrance) Pend(g_intro, slot, entrance);
-    else Pend(g_intro, slot, nullptr);
     // "Artist - Title.mp3" names both; otherwise the name is the title
+    Shown shown;
+    const size_t dash = s->name.find(" - ");
+    shown.title = Upper(dash == std::string::npos ? s->name : s->name.substr(dash + 3));
+    shown.artist = dash == std::string::npos ? std::string() : Upper(s->name.substr(0, dash));
+    shown.album = "CUSTOM TRACK";
     {
         std::lock_guard<std::mutex> hold(g_shown_lock);
-        Shown& shown = g_shown[slot];
-        const size_t dash = s->name.find(" - ");
-        shown.title = Upper(dash == std::string::npos ? s->name : s->name.substr(dash + 3));
-        shown.artist = dash == std::string::npos ? std::string() : Upper(s->name.substr(0, dash));
-        shown.album = "CUSTOM TRACK";
+        g_shown[slot] = shown;  // the box shows as a song starts: the new names for the new song
     }
+    Pend(g_music, slot, stream, [disc, slot, banks0 = banks[0], banks1 = banks[1]] {
+        const Slot& place = kSlots[slot];
+        if (banks0) disc->Replace(Path(place.bank1), banks0);
+        if (banks1) disc->Replace(Path(place.bank2), banks1);
+    }, at_start);
+    if (entrance) Pend(g_intro, slot, entrance);
+    else Pend(g_intro, slot, nullptr);
     LOGR("custom tracks: %s in place of %s (%.0f s at %u Hz, entrance %s, %d loading loop%s)", s->name.c_str(), place.asf,
          double(full.Frames()) / full.rate, full.rate, s->entrance.empty() ? "from the song" : "its own", loops_done,
          loops_done == 1 ? "" : "s");
