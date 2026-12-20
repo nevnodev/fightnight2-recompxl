@@ -133,3 +133,26 @@ game's own code and data, with its addresses).
   bytecode (menus.cpp's way: a dead function rewritten, unused constants renamed) shows them with one shared row
   callback that sends callGF("FN2_PICK") the selected index. More than 9 rows: pages with a MORE row. Text entry
   stays a popup (or the on-screen keyboard).
+
+## Sound effects (2026-12-20, XBE_DSOUND_FX_LOG, XBE_FILES_LOG)
+- The DSP image (IDirectSound_DownloadEffectsImage from memory, 13 effects; mix bin n at X 0x1400 + n*0x20):
+  0 I3DL2 reverb (state 0x8A8, scratch 0x5CC60) reading FXSEND_0 (bin 11); 1 and 8 mixers (8 inputs at 0x3FFED0);
+  2-5 gain stages on XTLK bins 6-9 (offset 0x20 gain: 1.0, ramped to 0.8 over 8 steps at every fight's start, the same
+  at every venue); 6 crosstalk on 2-5's outputs; 7 and 9-12 small effects (code 0x1F0, scratch 0xA00) on FXSEND_15-19
+  (bins 26-30). The title never writes effect memory (no GetEffectData or CommitEffectData; descriptor segments stay
+  zero).
+- Voices: every hardware voice (1ch 48 kHz) has bins 0-5, 11, 12; bin 11 from -1100 to -4200 mB, 12 always -10000.
+  Nothing reaches bins 6-10 or 13-30 through boot, menus, an entrance, five rounds and the corner. So the I3DL2 reverb
+  is the only DSP effect heard. SetI3DL2Listener is the same preset at Staples and County Fairgrounds (room -1000,
+  decay 1.19 s). SetFilter always mode 1, open. No SetI3DL2Source.
+- EA's own mix: a 6ch 44.1 kHz buffer (bins 0-5 at 0 dB) from 3.6 s on, loud through menus and fights: the SND
+  library's software mixer.
+- Venue `audio/AEMS/<venue>.fx` (same bytes on the PS2): EA SND FX graph, records of 4 or 8 bytes by type (sizes at
+  0x35D340), big-endian fields, built by 0x23CC40 (types by the jump table at 0x23D04F): 4 band filter (+4 low Hz,
+  +6 high Hz: 400-10000 or 400-9000), 6 gain (+2 / 256), 7 allpass (+2 coefficient source, +4 delay ms: 20-220 ms,
+  ctor 0x240DDA, process 0x240D1A), 9 sum; byte 1 wires outputs; edge list after. Loaded by 0x236356 -> 0x23D13C
+  as the fight loads. It runs on the CPU in the recompiled code: in a Staples fight the allpasses ran ~1300 times a
+  second and the last gain (0.398) put out -27 to -50 dBFS. Nothing to add for it.
+- PS2 (SNDDRV.IRX): the same graph on the IOP (EA "mix" library), and libsd's SetEffectAttr (import 23) from a
+  config struct (mode, delay, feedback bytes); the SPU2 reverb mode the game picks is not decoded yet.
+
