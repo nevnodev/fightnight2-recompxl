@@ -983,7 +983,6 @@ void CustomTracksRefresh(bool start_server) {
 // playing; 0x17E5D0 stops it, 0x17F470 starts the place at +4 (as its own update does at a song's end, 0x17F7BD). Not
 // while the game holds the music (0x390890, 0x390892), and not when none is playing (the menus' music off)
 void CustomTracksStep(X86Context& ctx) {
-    if (std::getenv("FN2_TEST_START") && ++tick % 300 == 0) LOGR("TEMP step %d", tick);
     const int slot = g_start_slot.exchange(-1);
     if (slot < 0) return;
     const uint32_t m = kernel::R32(0x390C3C);
