@@ -366,7 +366,8 @@ Pcm Cut(const Pcm& pcm, double seconds, double fade) {
 // after a 26 ms pre-delay. Mixed 0.5 dry and 0.8 wet it measured as the disc's (0.50, 0.59), but by ear the direct
 // sound was lost: more dry now.
 void ArenaReverb(std::vector<int16_t>& lr, uint32_t rate) {
-    constexpr double kRt60 = 2.5, kDry = 0.85, kWet = 0.4;  // NevEd 2026-12-19: 0.5/0.8 was too wet
+    // NevEd 2026-12-19: 0.5/0.8 was too wet; 2026-12-20: 0.85 dry still a bit quiet, more dry
+    constexpr double kRt60 = 2.5, kDry = 1.0, kWet = 0.4;
     const size_t n = lr.size() / 2;
     const double ms[8] = {29.7, 37.1, 41.1, 43.7, 53.3, 61.9, 71.7, 83.9};
     size_t len[8], pos[8] = {};
@@ -413,6 +414,7 @@ void ArenaReverb(std::vector<int16_t>& lr, uint32_t rate) {
 // game mixes its music with its sounds in its own 16-bit code, so there is no room above full scale to raise a song
 // into. Its loading loops get the song's own change, so they keep the level they were made at against it.
 constexpr double kStockLufs = -10.6;
+constexpr double kStockEntranceLufs = -8.7;  // the disc's entrance cuts (intro.big), reverb and all: louder than the songs
 
 double Lufs(const Pcm& p) {
     if (!p.rate || p.Frames() < p.rate) return -70;
@@ -496,6 +498,23 @@ void Level(Pcm& p, double db) {
         g = std::min(avg, std::min(1.0f, g * up));
         for (int c = 0; c < 2; c++) p.lr[2 * i + c] = Clamp16(int(std::lround(p.lr[2 * i + c] * gain * g)));
     }
+}
+
+// the song to a loudness: the change it took (dB), or 0 when it has nothing to measure. The limiter takes a little of
+// a raise back, so a raise is tried again with that made up, up to three times
+double LevelTo(Pcm& p, double target) {
+    const double lufs = Lufs(p);
+    if (lufs <= -60) return 0;
+    double db = std::clamp(target - lufs, -12.0, 12.0);
+    for (int tries = 0; db > 0 && tries < 2; tries++) {
+        Pcm once = p;
+        Level(once, db);
+        const double short_by = target - Lufs(once);
+        if (short_by < 0.2) break;
+        db = std::min(db + short_by, 12.0);
+    }
+    Level(p, db);
+    return db;
 }
 
 struct Song {
@@ -761,13 +780,7 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     double level_db = 0;  // the song's change to the game's loudness (level_tracks)
     if (level_tracks) {
         const double lufs = Lufs(full);
-        if (lufs > -60) level_db = std::clamp(kStockLufs - lufs, -12.0, 12.0);
-        if (level_db > 0) {  // the limiter takes a little of a raise back: a second try makes up for it
-            Pcm once = full;
-            Level(once, level_db);
-            level_db = std::min(level_db + std::max(0.0, kStockLufs - Lufs(once)), 12.0);
-        }
-        Level(full, level_db);
+        level_db = LevelTo(full, kStockLufs);
         LOGR("custom tracks: %s measured %.1f LUFS: %+.1f dB to the game's %.1f", s->name.c_str(), lufs, level_db, kStockLufs);
         Dump(s->name + ".levelled", full);
     }
@@ -792,13 +805,9 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
         return false;
     }
     Pcm ent;
-    if (s->entrance.empty() || !Decode(s->entrance, ent)) {
-        ent = Cut(full, 40.0, 4.0);
-    } else if (level_tracks) {  // an entrance of its own: to the same loudness
-        const double lufs = Lufs(ent);
-        if (lufs > -60) Level(ent, std::clamp(kStockLufs - lufs, -12.0, 12.0));
-    }
+    if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
     ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
+    if (level_tracks) LevelTo(ent, kStockEntranceLufs);  // then to the disc's entrance cuts' loudness
     Dump(s->name + ".entrance-built", ent);
     auto entrance = std::make_shared<std::vector<uint8_t>>();
     if (!BuildStream(iorig, ent, *entrance, error)) {
