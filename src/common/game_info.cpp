@@ -37,14 +37,19 @@ extern bool unlock_all;                                  // src/game/unlock.cpp
 extern uint32_t classic_loading;                        // classic_loading.cpp
 extern const char* const kClassicLoadingChoices[];
 extern uint32_t custom_tracks;                          // custom_tracks.cpp
+extern bool level_tracks;                               // custom_tracks.cpp
 extern const char* const kCustomTracksChoices[];
 extern uint32_t mouse_punch;                             // punch_input.cpp
 uint32_t console_reverb = 1;  // the arena reverb: 0 off, 1 as the game sets it, 2 and 3 stronger
-const char* const kConsoleReverbChoices[] = {"Off", "As on the Xbox", "Stronger (+6 dB)", "Much stronger (+12 dB)", nullptr};
+const char* const kConsoleReverbChoices[] = {"Off", "As the game sets it", "Stronger (+6 dB)", "Much stronger (+12 dB)",
+                                             "Softer (-6 dB)", nullptr};
 float ConsoleReverbLevel() {
-    static const float kLevels[] = {0.0f, 1.0f, 2.0f, 4.0f};
-    return kLevels[console_reverb < 4 ? console_reverb : 1];
+    static const float kLevels[] = {0.0f, 1.0f, 2.0f, 4.0f, 0.5f};
+    return kLevels[console_reverb < 5 ? console_reverb : 1];
 }
+extern uint32_t reverb_sound;  // ps2_reverb.cpp
+extern const char* const kReverbSoundChoices[];
+uint32_t ReverbIr(const float** lr, uint32_t* frames);
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
@@ -187,9 +192,16 @@ const app::GameInfo app::kGame = {
          "Your own songs, in the \"custom tracks\" folder beside the game (see the readme), in the menus, on the "
          "loading screens and in the ring entrances: off, alone, or with the game's own songs. Each song can be "
          "switched off in My Corner > CUSTOM TRACKS.", fn2::kCustomTracksChoices},
+        {"level_tracks", &fn2::level_tracks, nullptr, "Level custom tracks",
+         "Each custom song is brought to the loudness of the game's own songs (-10.6 LUFS): a louder one turned down, a "
+         "quieter one up, with its few loudest peaks held just under full scale. Off, each plays as it was mastered."},
         {"console_reverb", nullptr, &fn2::console_reverb, "Arena reverb",
          "The reverb the game puts on punches, the crowd and the other fight sounds, set for each venue, as the "
          "console's sound chip played it.", fn2::kConsoleReverbChoices},
+        {"reverb_sound", nullptr, &fn2::reverb_sound, "Arena reverb sound",
+         "Whose reverb: the Xbox's, or one of the PS2 sound chip's modes, played from recordings of it (the free "
+         "\"PS2 Reverb\" impulse responses by SoundFontGuy, SFG_PS2_*.wav, in a \"ps2 reverb\" folder beside the "
+         "game; see the readme). Its level is the Arena reverb setting's.", fn2::kReverbSoundChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
@@ -225,6 +237,7 @@ const app::GameInfo app::kGame = {
     },
     .reverb_send = 11,  // EA's DSP image reads FXSEND_0 for its I3DL2 reverb: punches, crowd and venue sounds send there
     .reverb_level = fn2::ConsoleReverbLevel,  // the console_reverb setting
+    .reverb_ir = fn2::ReverbIr,               // the reverb_sound setting (ps2_reverb.cpp)
     .squeeze_screen_programs = true,      // the 2D drawn by flat matrix programs (the fight's HUD, APT) kept 16:9 on a wider frame
     .edge_halves = true,                  // the knockdown vignette, drawn in halves from each edge to the middle, spans the frame
     .sharpen_2d = true,                   // the menus' TTF text, the HUD and the button pictures redrawn sharp (Settings::sharp_2d)

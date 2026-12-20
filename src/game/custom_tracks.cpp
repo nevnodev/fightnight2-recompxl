@@ -57,6 +57,7 @@ namespace fs = std::filesystem;
 uint32_t custom_tracks = 2;  // the setting: 0 the game's songs only, 1 custom songs only, 2 the game's and custom
 extern const char* const kCustomTracksChoices[];
 const char* const kCustomTracksChoices[] = {"Off (the game's own songs)", "Custom songs only", "The game's songs and custom songs", nullptr};
+bool level_tracks = true;  // the setting: custom songs brought to the game's songs' loudness (Level)
 fs::path ServerTracksFolder();  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
 
@@ -405,6 +406,98 @@ void ArenaReverb(std::vector<int16_t>& lr, uint32_t rate) {
     }
 }
 
+// ---- loudness ----
+// The game's nine songs (music.big) measure -8.9 to -11.7 LUFS (BS.1770 integrated), -10.6 on average, each peaking at
+// 0 dBFS (2026-12-20). A custom song is brought to that average (level_tracks): a louder one turned down, a quieter one
+// up, its few peaks that would pass -0.3 dBFS held under it by a look-ahead limiter (5 ms ahead, 80 ms back up): the
+// game mixes its music with its sounds in its own 16-bit code, so there is no room above full scale to raise a song
+// into. Its loading loops get the song's own change, so they keep the level they were made at against it.
+constexpr double kStockLufs = -10.6;
+
+double Lufs(const Pcm& p) {
+    if (!p.rate || p.Frames() < p.rate) return -70;
+    const double pi = 3.14159265358979, fs_ = p.rate;
+    double b[2][3], a[2][2];
+    {  // K-weighting: the high shelf, then the high pass (BS.1770, any rate)
+        const double G = 3.99984385397, Q = 0.7071752369554193, fc = 1681.9744509555319;
+        const double A = std::pow(10, G / 40), w = 2 * pi * fc / fs_, al = std::sin(w) / (2 * Q), c = std::cos(w);
+        const double sA = std::sqrt(A), a0 = (A + 1) - (A - 1) * c + 2 * sA * al;
+        b[0][0] = A * ((A + 1) + (A - 1) * c + 2 * sA * al) / a0;
+        b[0][1] = -2 * A * ((A - 1) + (A + 1) * c) / a0;
+        b[0][2] = A * ((A + 1) + (A - 1) * c - 2 * sA * al) / a0;
+        a[0][0] = 2 * ((A - 1) - (A + 1) * c) / a0;
+        a[0][1] = ((A + 1) - (A - 1) * c - 2 * sA * al) / a0;
+        const double f2 = 38.13547087613982, q2 = 0.5003270373253953, w2 = 2 * pi * f2 / fs_;
+        const double al2 = std::sin(w2) / (2 * q2), c2 = std::cos(w2), a02 = 1 + al2;
+        b[1][0] = 1 / a02, b[1][1] = -2 / a02, b[1][2] = 1 / a02;
+        a[1][0] = -2 * c2 / a02, a[1][1] = (1 - al2) / a02;
+    }
+    const size_t n = p.Frames();
+    std::vector<double> sq(n + 1, 0.0);
+    for (int ch = 0; ch < 2; ch++) {
+        double z[2][2] = {};
+        for (size_t i = 0; i < n; i++) {
+            double x = p.lr[i * 2 + ch] / 32768.0;
+            for (int s = 0; s < 2; s++) {
+                const double y = b[s][0] * x + z[s][0];
+                z[s][0] = b[s][1] * x - a[s][0] * y + z[s][1];
+                z[s][1] = b[s][2] * x - a[s][1] * y;
+                x = y;
+            }
+            sq[i + 1] += x * x;
+        }
+    }
+    for (size_t i = 0; i < n; i++) sq[i + 1] += sq[i];
+    const size_t blk = size_t(fs_ * 0.4), hop = size_t(fs_ * 0.1);
+    std::vector<double> z;
+    for (size_t at = 0; at + blk <= n; at += hop) z.push_back((sq[at + blk] - sq[at]) / double(blk));
+    auto L = [](double m) { return -0.691 + 10 * std::log10(m + 1e-20); };
+    double sum = 0, rel;
+    size_t cnt = 0;
+    for (double m : z)
+        if (L(m) > -70) sum += m, cnt++;
+    if (!cnt) return -70;
+    rel = L(sum / double(cnt)) - 10;
+    sum = 0, cnt = 0;
+    for (double m : z)
+        if (L(m) > -70 && L(m) > rel) sum += m, cnt++;
+    return cnt ? L(sum / double(cnt)) : -70;
+}
+
+// the song times 10^(db/20), held under -0.3 dBFS by the limiter
+void Level(Pcm& p, double db) {
+    const size_t n = p.Frames();
+    if (!n || std::fabs(db) < 0.05) return;
+    const float gain = float(std::pow(10.0, db / 20)), ceil = 32768.0f * 0.966f;
+    const size_t ahead = std::max<size_t>(1, p.rate / 200);
+    std::vector<float> need(n);
+    for (size_t i = 0; i < n; i++) {
+        const float peak = std::max(std::fabs(float(p.lr[2 * i])), std::fabs(float(p.lr[2 * i + 1]))) * gain;
+        need[i] = peak > ceil ? ceil / peak : 1.0f;
+    }
+    // the least of each sample's next "ahead", then averaged over the last "ahead": never above what a peak needs
+    std::vector<float> least(n);
+    std::vector<size_t> q;  // a deque of indices, values rising
+    size_t head = 0;
+    for (size_t j = n; j-- > 0;) {
+        while (q.size() > head && need[q.back()] >= need[j]) q.pop_back();
+        q.push_back(j);
+        if (q[head] > j + ahead) head++;
+        least[j] = need[q[head]];
+        if (head > 4096) q.erase(q.begin(), q.begin() + head), head = 0;
+    }
+    double run = 0;
+    const float up = float(std::pow(10.0, 1.0 / (20.0 * 0.08 * p.rate)));  // back up at 1 dB in 80 ms
+    float g = 1;
+    for (size_t i = 0; i < n; i++) {
+        run += least[i];
+        if (i >= ahead) run -= least[i - ahead];
+        const float avg = float(run / double(std::min(i + 1, ahead)));
+        g = std::min(avg, std::min(1.0f, g * up));
+        for (int c = 0; c < 2; c++) p.lr[2 * i + c] = Clamp16(int(std::lround(p.lr[2 * i + c] * gain * g)));
+    }
+}
+
 struct Song {
     std::string name;
     fs::path full, load1, load2, entrance;
@@ -637,7 +730,7 @@ std::vector<Wanted> AllSongs() {
 }
 
 std::string KeyOf(const Song& s) {
-    std::string key;
+    std::string key = level_tracks ? "level|" : "";
     std::error_code ec;
     for (const fs::path* p : {&s.full, &s.load1, &s.load2, &s.entrance}) {
         key += p->string() + "|";
@@ -665,6 +758,19 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     }
     Pcm full;
     if (!Decode(s->full, full)) return false;
+    double level_db = 0;  // the song's change to the game's loudness (level_tracks)
+    if (level_tracks) {
+        const double lufs = Lufs(full);
+        if (lufs > -60) level_db = std::clamp(kStockLufs - lufs, -12.0, 12.0);
+        if (level_db > 0) {  // the limiter takes a little of a raise back: a second try makes up for it
+            Pcm once = full;
+            Level(once, level_db);
+            level_db = std::min(level_db + std::max(0.0, kStockLufs - Lufs(once)), 12.0);
+        }
+        Level(full, level_db);
+        LOGR("custom tracks: %s measured %.1f LUFS: %+.1f dB to the game's %.1f", s->name.c_str(), lufs, level_db, kStockLufs);
+        Dump(s->name + ".levelled", full);
+    }
     const size_t most = size_t(kCap / 2 / 61 * 28 * 9 / 10);  // the frames a place has room for, with its header
     if (full.Frames() > most) {
         LOGW("custom tracks: %s is longer than a place's %u MB: cut to %.0f s", s->name.c_str(), kCap >> 20,
@@ -686,7 +792,12 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
         return false;
     }
     Pcm ent;
-    if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
+    if (s->entrance.empty() || !Decode(s->entrance, ent)) {
+        ent = Cut(full, 40.0, 4.0);
+    } else if (level_tracks) {  // an entrance of its own: to the same loudness
+        const double lufs = Lufs(ent);
+        if (lufs > -60) Level(ent, std::clamp(kStockLufs - lufs, -12.0, 12.0));
+    }
     ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
     Dump(s->name + ".entrance-built", ent);
     auto entrance = std::make_shared<std::vector<uint8_t>>();
@@ -704,6 +815,7 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
         Pcm loop;
         std::shared_ptr<const std::vector<uint8_t>> use = g_stock_bank[slot][b];
         if (!loops[b].empty() && Decode(loops[b], loop)) {
+            Level(loop, level_db);
             auto bytes = std::make_shared<std::vector<uint8_t>>();
             if (!BuildBank(*g_stock_bank[slot][b], loop, *bytes, error)) {
                 LOGW("custom tracks: %s loop %d: %s", s->name.c_str(), b + 1, error.c_str());
