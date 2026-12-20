@@ -880,9 +880,9 @@ void Apply(bool at_start) {
     std::vector<const Song*> use;
     const std::vector<Wanted> all = AllSongs();
     const uint32_t mode = custom_tracks;  // 0 the game's songs, 1 custom songs only, 2 both
-    if (mode)
-        for (const Wanted& w : all)
-            if ((w.on || w.server) && use.size() < 9) use.push_back(&w.song);
+    // a server's songs whatever the player's own setting (with the game's when it is off); the player's own by it
+    for (const Wanted& w : all)
+        if ((w.server || (mode && w.on)) && use.size() < 9) use.push_back(&w.song);
     // custom songs only: they fill every place, over again if fewer than nine
     for (size_t i = 0, n = use.size(); mode == 1 && n && use.size() < 9; i++) use.push_back(use[i % n]);
     int changed = 0, songs = 0;
