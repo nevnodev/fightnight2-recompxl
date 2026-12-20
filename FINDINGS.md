@@ -155,4 +155,11 @@ game's own code and data, with its addresses).
   second and the last gain (0.398) put out -27 to -50 dBFS. Nothing to add for it.
 - PS2 (SNDDRV.IRX): the same graph on the IOP (EA "mix" library), and libsd's SetEffectAttr (import 23) from a
   config struct (mode, delay, feedback bytes); the SPU2 reverb mode the game picks is not decoded yet.
+  The IOP side (2026-12-20): 0x86F0 (each tick, a0 = the state the EE sends) calls 0x8280, which compares the state's
+  +16 mode, +17 delay, +18 feedback bytes with its copy (0x10E88) and, on a change, calls SetEffectAttr for core 0
+  and core 1 (mode +16, depth 0, delay, feedback); +20 and +22 are the core 0 and core 1 effect volume (EVOL L and R,
+  SetParam 0x0B80/0x0B81, 0x0C80/0x0C81), ramped 2048 a tick toward the target. Where the EE fills that state
+  (which mode, what volume, per venue) is not found yet: no EE code stores those offsets as one struct.
+- Loudness (BS.1770, 2026-12-20): the nine music.big songs are -8.9 to -11.7 LUFS (mean -10.6), every one peaking at
+  0 dBFS; the intro.big entrance cuts about -8.7 LUFS.
 
