@@ -67,6 +67,7 @@ void LanButton(int button);                      // below
 void ServerTracksSync(const std::string& host, uint16_t port, bool on);  // server_tracks.cpp
 std::string ServerTracksNote();
 void ServerTracksLeave();  // the server left: its songs no longer used
+void ServerTracksSignedIn(bool random);  // signed in there: its songs (downloaded at connect) played from now
 void LanRulesHost();                             // lan_rules.cpp
 bool LanRulesOpening();
 bool LanRulesMode();
@@ -452,7 +453,7 @@ enum : uint8_t { kOk = 0, kBadEmail = 10, kNickTaken, kNickBad, kRegisterSoon, k
                  kSignInAgain, kNotSignedIn, kMailFailed, kEmailTaken, kNoAccount, kLocked, kNotAllowed, kBadPassword,
                  kNeedUpdate, kPasswordWeak, kRegisterClosed };
 // the server's INFO3_R flags (fn2_server.py): how its players sign in, as its owner chose
-enum : int { kf2More = 1, kf2Tracks = 2 };
+enum : int { kf2More = 1, kf2Tracks = 2, kf2Random = 4 };
 enum : int { kfEmails = 2, kfPasswords = 4, kfPasswordsOnly = 8, kfGuests = 16, kfClosed = 32, kfPages = 64, kfRollback = 128 };
 Pop g_up = Pop::None;      // the popup showing
 Pop g_next = Pop::None;    // what a button chose to show next
@@ -514,11 +515,11 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
     UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode,
-    More, PageRow, Rollback, Classic, Tracks
+    More, PageRow, Rollback, Classic, Tracks, Order
 };
 // SERVER SETTINGS' switches, as create-a-champ's first screen: left and right change one (its leftright sound), and
 // leaving the screen saves what changed in one request. -1: unchanged
-int g_set_rollback = -1, g_set_classic = -1, g_set_tracks = -1;
+int g_set_rollback = -1, g_set_classic = -1, g_set_tracks = -1, g_set_order = -1;
 bool g_set_saving = false;    // that request is out (Ask::SetServer)
 std::atomic<int> g_lr{0};     // left (-1) or right (+1) pressed on SERVER SETTINGS (the pad hook; the tick takes it)
 bool g_quiet_present = false;  // the menu shown again for a switch's new value: only the value said
@@ -738,6 +739,7 @@ Pop SaveSwitches() {
     f.push_back(g_set_rollback < 0 ? 0 : g_set_rollback ? 2 : 1);
     f.push_back(g_set_classic < 0 ? 0 : uint8_t(1 + g_set_classic / 10));
     f.push_back(g_set_tracks < 0 ? 0 : g_set_tracks ? 2 : 1);
+    f.push_back(g_set_order < 0 ? 0 : g_set_order ? 2 : 1);
     g_new_name.clear(), g_new_welcome.clear(), g_new_rollback = 0, g_new_classic = 0;
     g_set_saving = true;
     return StartAsk(Ask::SetServer, 0x1D, f);
@@ -896,23 +898,27 @@ std::string Upper(std::string s);
 bool SwitchRollback() { return g_set_rollback >= 0 ? g_set_rollback == 1 : (g_server_flags & kfRollback) != 0; }
 int SwitchClassic() { return g_set_classic >= 0 ? g_set_classic : g_server_classic; }
 bool SwitchTracks() { return g_set_tracks >= 0 ? g_set_tracks == 1 : (g_server_flags2 & kf2Tracks) != 0; }
+bool SwitchOrder() { return g_set_order >= 0 ? g_set_order == 1 : (g_server_flags2 & kf2Random) != 0; }
 std::string SwitchValue(Act a) {
     if (a == Act::Rollback) return SwitchRollback() ? "ON" : "OFF";
     if (a == Act::Tracks) return SwitchTracks() ? "ON" : "OFF";
+    if (a == Act::Order) return SwitchOrder() ? "RANDOM" : "A TO Z";
     const int c = SwitchClassic();
     return c ? std::to_string(c) + " SECONDS" : std::string("PLAYERS' OWN");
 }
-bool IsSwitch(Act a) { return a == Act::Rollback || a == Act::Classic || a == Act::Tracks; }
+bool IsSwitch(Act a) { return a == Act::Rollback || a == Act::Classic || a == Act::Tracks || a == Act::Order; }
 // left (-1) or right (+1) on a switch: its next value (rollback and tracks flip; classic: players' own, 10, 20, 30)
 void SwitchStep(Act a, int d) {
     if (a == Act::Rollback) g_set_rollback = SwitchRollback() ? 0 : 1;
     if (a == Act::Tracks) g_set_tracks = SwitchTracks() ? 0 : 1;
+    if (a == Act::Order) g_set_order = SwitchOrder() ? 0 : 1;
     if (a == Act::Classic) g_set_classic = ((SwitchClassic() / 10) + (d < 0 ? 3 : 1)) % 4 * 10;
     if (g_set_rollback == ((g_server_flags & kfRollback) ? 1 : 0)) g_set_rollback = -1;  // back as saved
     if (g_set_tracks == ((g_server_flags2 & kf2Tracks) ? 1 : 0)) g_set_tracks = -1;
+    if (g_set_order == ((g_server_flags2 & kf2Random) ? 1 : 0)) g_set_order = -1;
     if (g_set_classic == g_server_classic) g_set_classic = -1;
 }
-bool SwitchesChanged() { return g_set_rollback >= 0 || g_set_classic >= 0 || g_set_tracks >= 0; }
+bool SwitchesChanged() { return g_set_rollback >= 0 || g_set_classic >= 0 || g_set_tracks >= 0 || g_set_order >= 0; }
 std::string MenuRows(Pop p) {
     g_menu_rows.clear();
     std::string say;
@@ -1012,7 +1018,9 @@ std::string MenuRows(Pop p) {
                        {"CLASSIC LOADING: < " + SwitchValue(Act::Classic) + " >", Act::Classic, 0,
                         "CLASSIC LOADING SCREENS, " + SwitchValue(Act::Classic) + ". LEFT AND RIGHT CHANGE IT."},
                        {"SERVER TRACKS: < " + SwitchValue(Act::Tracks) + " >", Act::Tracks, 0,
-                        "THE SERVER'S OWN SONGS FOR ITS PLAYERS, " + SwitchValue(Act::Tracks) + ". LEFT AND RIGHT CHANGE IT."}};
+                        "THE SERVER'S OWN SONGS FOR ITS PLAYERS, " + SwitchValue(Act::Tracks) + ". LEFT AND RIGHT CHANGE IT."},
+                       {"SONG ORDER: < " + SwitchValue(Act::Order) + " >", Act::Order, 0,
+                        "THE ORDER OF THE SERVER'S SONGS, " + SwitchValue(Act::Order) + ". LEFT AND RIGHT CHANGE IT."}};
     } else if (p == Pop::Page) {
         g_menu_title = Upper(g_page_title.empty() ? std::string("MORE") : g_page_title);
         for (size_t i = 0; i < g_page_rows.size() && i < kMenuMax; i++)
@@ -1054,6 +1062,7 @@ Pop MenuPick(int row) {
     case Act::EditName: g_entry = g_server_name; return Pop::EnterServerName;
     case Act::EditWelcome: g_entry = g_server_welcome; return Pop::EnterWelcome;
     case Act::Tracks:
+    case Act::Order:
         return Pop::ServerSet;  // A on a switch: the tick steps it (as right)
     case Act::Rollback: {  // the owner's switch: fights paired from now on use rollback netcode, or not
         g_new_name.clear(), g_new_welcome.clear();
@@ -1242,6 +1251,7 @@ Pop Welcomed(const std::vector<uint8_t>& a, Ask was) {
         const uint8_t flag = wl < a.size() && wl + 1 + a[wl] < a.size() ? a[wl + 1 + a[wl]] : 0;
         if (flag == 1) return Pop::MoveOver;  // passwords required: this account moves over first
         if (flag == 2 && !g_offered) return g_offered = true, Pop::OfferPw;
+        ServerTracksSignedIn((g_server_flags2 & kf2Random) != 0);  // signed in: the server's songs play from now
         Speak(((was == Ask::Resume ? "Welcome back, " : was == Ask::SetPw ? "Password saved. Welcome, " : "Signed in. Welcome, ") +
                g_nick + ".").c_str());
         if (ServerFlags() & kfPages) {  // what the server has to say first (news, an update), else its menu
@@ -1423,14 +1433,15 @@ Pop Answered(const std::vector<uint8_t>& a) {
         if (g_set_saving) {  // the switches, saved on leaving the screen
             g_set_saving = false;
             if (st != kOk) {
-                g_set_rollback = g_set_classic = g_set_tracks = -1;
+                g_set_rollback = g_set_classic = g_set_tracks = g_set_order = -1;
                 return Say("ONLY THE OWNER CAN CHANGE THE SERVER'S SETTINGS. NOTHING WAS SAVED.", Pop::Admin);
             }
             if (g_set_rollback >= 0) g_server_flags = g_set_rollback ? g_server_flags | kfRollback : g_server_flags & ~kfRollback;
             if (g_set_classic >= 0) g_server_classic = g_set_classic;
             if (g_set_tracks >= 0) g_server_flags2 = g_set_tracks ? g_server_flags2 | kf2Tracks : g_server_flags2 & ~kf2Tracks;
-            const bool tracks = g_set_tracks >= 0;
-            g_set_rollback = g_set_classic = g_set_tracks = -1;
+            if (g_set_order >= 0) g_server_flags2 = g_set_order ? g_server_flags2 | kf2Random : g_server_flags2 & ~kf2Random;
+            const bool tracks = g_set_tracks >= 0 || g_set_order >= 0;
+            g_set_rollback = g_set_classic = g_set_tracks = g_set_order = -1;
             return Say(std::string("SETTINGS SAVED.") +
                            (tracks ? (g_server_flags2 & kf2Tracks
                                           ? " PLAYERS GET THE SERVER'S SONGS WHEN THEY CONNECT."

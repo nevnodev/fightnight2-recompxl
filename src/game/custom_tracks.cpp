@@ -39,6 +39,7 @@
 #include <mutex>
 #include <thread>
 #include <map>
+#include <random>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,7 +59,8 @@ uint32_t custom_tracks = 2;  // the setting: 0 the game's songs only, 1 custom s
 extern const char* const kCustomTracksChoices[];
 const char* const kCustomTracksChoices[] = {"Off (the game's own songs)", "Custom songs only", "The game's songs and custom songs", nullptr};
 bool level_tracks = true;  // the setting: custom songs brought to the game's songs' loudness (Level)
-fs::path ServerTracksFolder();  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
+fs::path ServerTracksFolder();
+bool ServerTracksRandom(uint32_t& seed);  // server_tracks.cpp: its songs in a random order, the same until the next sign-in  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
 
 namespace {
@@ -702,9 +704,48 @@ bool ComposeArchive(kernel::Disc* disc, Archive& a) {
     return true;
 }
 
+// A server left (CustomTracksRefresh's leaving): a place's new loading loops go in as its stream next starts, as
+// always, or once its present loops have been read whole one more time, whichever comes first. A fight loads the loops
+// of the song last playing, so a server's song playing on keeps its own loops for the fight it leads into, and the
+// loading after that fight has the player's own (or the game's) (NevEd 2026-12-20: "walk it talk it"'s loop after a
+// fight off the server). Swapped a moment after that read, so it is not cut in half.
+std::mutex g_after_lock;
+std::function<void()> g_after_read[9];  // the slot's banks to put in after their next whole read
+std::atomic<bool> g_leaving{false};    // Apply is changing the places for a server left
+
+// a read of a place's bank (Watch, before the read): its last piece read, the waiting banks put in shortly after
+void BankRead(kernel::Disc* disc, int slot, const char* bank, uint64_t pos, uint32_t len) {
+    std::function<void()> swap;
+    {
+        std::lock_guard<std::mutex> hold(g_after_lock);
+        if (!g_after_read[slot]) return;
+        const kernel::Disc::Entry* e = disc->Find(Path(bank));
+        if (!e || pos + len < e->size) return;
+        swap = std::move(g_after_read[slot]);
+        g_after_read[slot] = nullptr;
+    }
+    std::thread([swap = std::move(swap), slot] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        swap();
+        LOGR("custom tracks: %s's loading loops read once more since the server was left: the new ones in", kSlots[slot].asf);
+    }).detach();
+}
+
 // at the start (nothing playing yet) then is done at once
 void Pend(Archive& a, int slot, std::shared_ptr<const std::vector<uint8_t>> bytes, std::function<void()> then = nullptr,
           bool at_start = false) {
+    if (&a == &g_music) {
+        std::lock_guard<std::mutex> hold(g_after_lock);
+        g_after_read[slot] = g_leaving && then && !at_start ? then : nullptr;
+        if (then && !at_start)  // as the stream goes in: the banks too, and nothing left waiting for a read
+            then = [slot, then] {
+                {
+                    std::lock_guard<std::mutex> hold(g_after_lock);
+                    g_after_read[slot] = nullptr;
+                }
+                then();
+            };
+    }
     {
         std::lock_guard<std::mutex> hold(a.lock);
         a.pending[slot] = std::move(bytes);
@@ -737,6 +778,10 @@ std::vector<Wanted> AllSongs() {
     const fs::path own = Folder(), server = ServerTracksFolder();
     if (!server.empty())
         for (Song& s : FindSongs(server)) all.push_back({std::move(s), true, true});
+    if (uint32_t seed = 0; ServerTracksRandom(seed) && all.size() > 1) {  // its owner's random order (one a sign-in)
+        std::mt19937 pick(seed);
+        std::shuffle(all.begin(), all.end(), pick);
+    }
     if (!own.empty())
         for (Song& s : FindSongs(own)) {
             bool taken = false;
@@ -927,6 +972,7 @@ void CustomTracksLoad() {
             const char* bank = b ? kSlots[k].bank2 : kSlots[k].bank1;
             auto bytes = std::make_shared<std::vector<uint8_t>>();
             if (bank && disc->Load(Path(bank), *bytes)) g_stock_bank[k][b] = bytes;
+            if (bank) disc->Watch(Path(bank), [disc, k, bank](uint64_t pos, uint32_t len) { BankRead(disc, k, bank, pos, len); });
         }
     g_composed = true;
     // room for loops that come later (a server's, a song switched on) when there are custom songs to be had
@@ -962,12 +1008,14 @@ void CustomTracksSetOwn(const std::vector<OwnSong>& songs) {
 
 // the songs again as the settings and folders now want them (a song switched, a server's songs come or gone), on a
 // thread of its own: the latest ask wins
-void CustomTracksRefresh(bool start_server) {
+void CustomTracksRefresh(bool start_server, bool leaving) {
     if (!g_composed) return;
     const int ask = ++g_wanted;
-    std::thread([ask, start_server] {
+    std::thread([ask, start_server, leaving] {
         if (ask != g_wanted.load()) return;  // a newer ask follows
+        g_leaving = leaving;
         Apply(false);
+        g_leaving = false;
         g_done = ask;
         if (!start_server) return;
         for (const Wanted& w : AllSongs())  // the first song is a server's (Apply's order): its place started (CustomTracksStep)

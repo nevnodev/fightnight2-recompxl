@@ -1,11 +1,13 @@
 // A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
 // 2), signing in to it downloads its songs (http://server:port/tracks/index.txt, a line a song: number, size,
 // modified, file name; then tracks/<number>) into "server tracks/<address>" beside the exe, and names that folder in
-// "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
+// "server tracks/active.txt" once the player is signed in to an account there (ServerTracksSignedIn; the download
+// starts as the connection opens, so it is often done by then). Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
 // player's own, and the game's own songs keep the places left. A server with its tracks off, signed in to, clears
 // active.txt if it named that server's folder. Only songs that changed are downloaded again; songs the server no
 // longer has are deleted from the folder.
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cstdlib>
 #include <cstdint>
@@ -49,7 +51,12 @@ namespace {
 std::atomic<bool> g_busy{false};
 std::mutex g_note_lock;
 std::string g_note;  // what to tell the player when it is done (ServerTracksNote)
-std::atomic<bool> g_signed_in{false};  // a server's songs synced since the game started: only then are they played
+std::atomic<bool> g_signed_in{false};  // a server's songs in use: synced and signed in to it this run
+std::mutex g_state_lock;
+std::string g_ready;    // the folder of the server connected to, downloaded and waiting for the sign-in
+bool g_auth = false;    // signed in to an account on the server connected to
+bool g_random = false;  // its owner wants its songs in a random order
+uint32_t g_seed = 0;    // that order, one per sign-in
 
 // a UTF-8 name as a path
 fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
@@ -189,6 +196,8 @@ void Note(const std::string& text) {
     g_note = text;
 }
 
+void Activate();
+
 void Sync(std::string host, uint16_t port) {
     const fs::path dir = Root() / FolderName(host, port);
     std::error_code ec;
@@ -243,28 +252,48 @@ void Sync(std::string host, uint16_t port) {
         if (!keep) fs::remove(f.path(), ec), removed++;
     }
     if (!failed) std::ofstream(dir / "index.txt", std::ios::binary) << index;
-    std::ofstream(Root() / "active.txt", std::ios::binary) << FolderName(host, port);
-    g_signed_in = true;
     LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
          songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
-    CustomTracksRefresh(true);  // in their places now, and one started at once
-    if (fetched || removed)
-        Note("This server's songs are downloaded. They play from now on.");
-    else if (failed)
-        Note("Some of this server's songs could not be downloaded. They are tried again at the next sign-in.");
+    if (failed) Note("Some of this server's songs could not be downloaded. They are tried again at the next sign-in.");
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_ready = FolderName(host, port);
+    }
+    Activate();
+}
+
+// downloaded and signed in: the server's songs in their places now, and one started at once
+void Activate() {
+    std::string folder;
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        if (!g_auth || g_ready.empty()) return;
+        folder.swap(g_ready);
+        g_seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1u;
+    }
+    std::ofstream(Root() / "active.txt", std::ios::binary) << folder;
+    g_signed_in = true;
+    LOGR("server tracks: signed in: %s's songs in use%s", folder.c_str(), g_random ? ", in a random order" : "");
+    CustomTracksRefresh(true);
 }
 
 }  // namespace
 
 // menus.cpp, connected to a server: its tracks fetched (on) or no longer used (off)
 void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
+    {  // a new connection: not signed in there yet
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_auth = false;
+        g_ready.clear();
+    }
     if (!on) {
         std::error_code ec;
         const std::string active = ReadFile(Root() / "active.txt");
         if (!active.empty() && active == FolderName(host, port)) {
             fs::remove(Root() / "active.txt", ec);
             LOGR("server tracks: %s:%u turned its tracks off: the player's own again", host.c_str(), port);
-            CustomTracksRefresh();
+            g_signed_in = false;
+            CustomTracksRefresh(false, true);
             Note("This server no longer has its own songs. Yours play again.");
         }
         return;
@@ -285,12 +314,38 @@ void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
 
 // menus.cpp, the server left (LEAVE ... YES): its songs no longer used; the player's own from the next start
 void ServerTracksLeave() {
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_auth = false;
+        g_ready.clear();
+    }
     std::error_code ec;
-    if (ReadFile(Root() / "active.txt").empty()) return;
+    const bool was = g_signed_in.exchange(false);
+    const bool active = !ReadFile(Root() / "active.txt").empty();
     fs::remove(Root() / "active.txt", ec);
+    if (!was && !active) return;
     LOGR("server tracks: the server left: the player's own songs again");
-    CustomTracksRefresh();  // a server's song playing finishes, then the player's own (or the game's) take over
-    Note("Your own songs play again.");
+    // a server's song playing finishes, and its loading loops serve the next fight's loading once at most; then the
+    // player's own (or the game's) and their own loops
+    CustomTracksRefresh(false, true);
+    Note("The server's songs are off. Your own play again.");
+}
+
+// menus.cpp: signed in to an account on the server connected to (random: its owner wants its songs shuffled)
+void ServerTracksSignedIn(bool random) {
+    {
+        std::lock_guard<std::mutex> hold(g_state_lock);
+        g_auth = true;
+        g_random = random;
+    }
+    Activate();
+}
+
+// custom_tracks.cpp: the server's songs in a random order (the same one until the next sign-in), with its seed
+bool ServerTracksRandom(uint32_t& seed) {
+    std::lock_guard<std::mutex> hold(g_state_lock);
+    seed = g_seed;
+    return g_random;
 }
 
 // menus.cpp, each tick: a note for the player (once), else empty

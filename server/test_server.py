@@ -415,15 +415,18 @@ def main():
         st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 1]), 0x13)  # off again
         g7.info()
         assert st[5] == acc.OK and g7.classic == 0, (st, g7.classic)
-        assert g7.flags2 == 0, g7.flags2  # no pages.json: no MORE menu; tracks off
+        assert g7.flags2 == 4, g7.flags2  # no pages.json: no MORE menu; tracks off; random order by default
         st = g4.ask(0x1D, s8("") + s8("") + bytes([0, 0, 2]), 0x13)  # a player cannot turn the tracks on
         assert st[5] == acc.NOT_ALLOWED, st
         st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 2]), 0x13)
         g7.info()
-        assert st[5] == acc.OK and g7.flags2 == 2 and g7.classic == 0, (st, g7.flags2)
-        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 1]), 0x13)
+        assert st[5] == acc.OK and g7.flags2 == 6 and g7.classic == 0, (st, g7.flags2)
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 1, 1]), 0x13)  # tracks off, A to Z
         g7.info()
         assert st[5] == acc.OK and g7.flags2 == 0, (st, g7.flags2)
+        st = g5.ask(0x1D, s8("") + s8("") + bytes([0, 0, 0, 2]), 0x13)  # random again, tracks unchanged
+        g7.info()
+        assert st[5] == acc.OK and g7.flags2 == 4, (st, g7.flags2)
         g6 = Game()
         g6.device = g4.device
         g6.info()

@@ -126,7 +126,7 @@ CHECK_EMAIL, EMAIL_R, REGISTER, RESULT, NEW_CODE, SIGN_IN, WELCOME, RESUME, LIST
     PLAYERS_ASK, PLAYERS, ADMIN_ACT, SET_SERVER = range(0x10, 0x1E)
 SIGN_IN_PW, MAIL_CODE, SET_PASSWORD, GUEST = 0x1E, 0x1F, 0x22, 0x23
 PAGE, PAGE_R = 0x24, 0x25  # server pages (fn2_pages.py)
-FLAGS2_MORE, FLAGS2_TRACKS = 1, 2
+FLAGS2_MORE, FLAGS2_TRACKS, FLAGS2_RANDOM = 1, 2, 4
 F_ACCOUNTS, F_EMAILS, F_PASSWORDS, F_PASSWORDS_ONLY, F_GUESTS, F_CLOSED, F_PAGES = 1, 2, 4, 8, 16, 32, 64  # INFO3_R flags
 F_ROLLBACK = 128
 C_PASSWORDS = 1           # the game's features byte (after SIGN_IN's and RESUME's device): it knows passwords
@@ -277,6 +277,7 @@ class Server(asyncio.DatagramProtocol):
         self.auth = auth              # how players sign in (--auth)
         self.closed = closed          # no new accounts from the game (--register closed)
         self.tracks_on = False        # the server's own tracks (www/tracks) given to players (the owner's switch)
+        self.tracks_random = True     # ... played in a random order (each sign-in its own), else A to Z
         self.guests = 0               # nickname-only players so far (--auth none): their made-up account numbers
         if accounts:                  # the owner's name and welcome, set in the game, win over --name
             stored = accounts.meta("name")
@@ -285,6 +286,7 @@ class Server(asyncio.DatagramProtocol):
             self.welcome = accounts.meta("welcome")
             self.rollback = accounts.meta("rollback") == "1"
             self.tracks_on = accounts.meta("tracks") == "1"
+            self.tracks_random = accounts.meta("tracks_random") != "0"
             stored_classic = accounts.meta("classic_loading")
             self.classic = int(stored_classic) if stored_classic in ("10", "20", "30") else 0
         self.bad = {}        # ip -> [count of wrong invites, banned until]
@@ -451,8 +453,10 @@ class Server(asyncio.DatagramProtocol):
 
     def flags2(self):
         """INFO3_R's second flags byte (after the classic loading seconds): 1 the MORE menu has something (the
-        owner's pages.json gives it rows), 2 the server's own tracks are on (FLAGS2_TRACKS)"""
-        return (FLAGS2_MORE if self.pages.has_more() else 0) | (FLAGS2_TRACKS if self.tracks_on else 0)
+        owner's pages.json gives it rows), 2 the server's own tracks are on (FLAGS2_TRACKS), 4 they play in a random
+        order (FLAGS2_RANDOM)"""
+        return ((FLAGS2_MORE if self.pages.has_more() else 0) | (FLAGS2_TRACKS if self.tracks_on else 0) |
+                (FLAGS2_RANDOM if self.tracks_random else 0))
 
     def flags(self):
         if self.auth == acc.AUTH_NONE:
@@ -671,6 +675,7 @@ class Server(asyncio.DatagramProtocol):
                 rollback = body[at] if len(body) > at else 0
                 classic = body[at + 1] if len(body) > at + 1 else 0
                 tracks = body[at + 2] if len(body) > at + 2 else 0
+                order = body[at + 3] if len(body) > at + 3 else 0
                 if gkey.role != acc.OWNER:
                     status = acc.NOT_ALLOWED
                 else:
@@ -693,6 +698,10 @@ class Server(asyncio.DatagramProtocol):
                         self.tracks_on = tracks == 2
                         await run(a.set_meta, "tracks", "1" if self.tracks_on else "0")
                         logging.info("the owner turned the server's tracks %s", "on" if self.tracks_on else "off")
+                    if order in (1, 2):
+                        self.tracks_random = order == 2
+                        await run(a.set_meta, "tracks_random", "1" if self.tracks_random else "0")
+                        logging.info("the owner set the server's song order to %s", "random" if self.tracks_random else "A to Z")
                     logging.info("the owner set the server's name %r and welcome %r", self.name.decode("utf-8"), self.welcome)
                 answer = struct.pack("<BIBI", RESULT, rid, status, 0)
         except (struct.error, IndexError):
