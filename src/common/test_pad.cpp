@@ -24,6 +24,7 @@ namespace fn2 {
 extern bool hide_hud;  // hud.cpp
 void MenuMouse(input::Pad& pad);  // menu_mouse.cpp
 void KeyboardMousePad(input::Pad& pad);  // punch_input.cpp: the mouse as the stick, the punch keys
+bool EnterKeyDown();                     // punch_input.cpp: Enter held, in the game's window
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
 void MenuLayerPad(input::Pad& pad);   // src/game/menu_layer.cpp
@@ -53,16 +54,16 @@ void FrontEndCommand(const char* cmd) {
 }
 
 // Enter is START at the start: through the intro movies and on PRESS START, where the keyboard's START (Escape) is
-// not what anyone reaches for. A press there (A, which is Enter on the keyboard) is START in its place until the title
-// takes it (its start sound); then A is A again, for the autosave popup that follows and the menus. A controller's A
-// behaves the same.
+// not what anyone reaches for. Enter there (A on the keyboard) is START in its place until the title takes it (its
+// start sound); then Enter is A again, for the autosave popup that follows and the menus. A controller's own A is left
+// as the game has it (not START: the owner, 2026-12-20, wants START to be what passes the title, as on the console).
 void EnterStart(input::Pad& pad) {
     if (g_title_passed) return;
     if (!Screen().empty()) {  // a menu screen opened (the title passed some other way)
         g_title_passed = true;
         return;
     }
-    if (pad.analog[0] >= 128) {
+    if (EnterKeyDown() && pad.analog[0] >= 128) {
         pad.buttons |= uint16_t(1u << input::kStart);
         pad.analog[0] = 0;
     }

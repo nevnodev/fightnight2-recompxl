@@ -7,7 +7,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
-#include <cstring>
 #include <thread>
 
 #ifndef _WIN32
@@ -90,13 +89,6 @@ void LogF(const char* fmt, ...) {
 
 void Speak(const char* utf8) {
     if (!utf8 || !utf8[0]) return;
-    // the title's "PRESS START": on PC the A button (Enter) takes it, so that is what is said
-    std::string fixed;
-    if (const char* p = std::strstr(utf8, "PRESS START"); p && !p[11]) {
-        fixed.assign(utf8, p - utf8);
-        fixed += "PRESS A";
-        utf8 = fixed.c_str();
-    }
     {
         std::lock_guard lock(g_last_lock);
         g_last = utf8;

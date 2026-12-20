@@ -706,6 +706,12 @@ void HoverMouse() {
     if (MouseCounts(cx, cy, dt)) HoverMove(cx, cy);
 }
 
+// Enter held, with the game's window in front and the keyboard on (test_pad.cpp: Enter is START on the title)
+bool EnterKeyDown() {
+    const void* hwnd = app::Window();
+    return app::Get().keyboard && hwnd && GetForegroundWindow() == hwnd && (GetAsyncKeyState(0x0D) & 0x8000);
+}
+
 // controller 1's poll (test_pad.cpp), before netplay takes it
 void KeyboardMousePad(input::Pad& pad) {
     KeyTrace(pad);
