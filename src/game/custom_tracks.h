@@ -25,5 +25,9 @@ struct OwnSong {
 };
 std::vector<OwnSong> CustomTracksOwn();
 void CustomTracksSetOwn(const std::vector<OwnSong>& songs);  // saved, then the songs refreshed
+// My Corner > CUSTOM TRACKS (custom_tracks_screen.cpp)
+void CustomTracksScreens(uint32_t big, uint32_t size);  // a front end archive just unpacked
+void CustomTracksScreenEnter();                         // callGF("FN2_CUSTOMTRAX")
+bool CustomTracksScreenName(std::string& title);        // a row's name while the screen loads
 
 }  // namespace fn2

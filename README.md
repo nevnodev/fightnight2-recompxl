@@ -169,7 +169,7 @@ The main PC settings are in the game's own menus too, in its style and with the 
 Options) opens the Settings screen with the PC settings in place of the game's: display mode, frame rate cap, edge
 smoothing, vertical sync, smooth motion, aspect ratio and more; A keeps the changes, B leaves them. **X** on the pause
 menu in a fight opens a PC SETTINGS panel with smooth motion, frame rate cap, vertical sync, render scale, MSAA, edge
-smoothing and classic loading screens.
+smoothing and the frames-a-second counter.
 
 ## Custom tracks
 <sup>[(Back to top)](#table-of-contents)</sup>
@@ -188,12 +188,17 @@ it. Each song is a set of files that share one name:
 - Name a song `Artist - Title.mp3` and the game's now-playing box shows both. Otherwise it shows the file name as the
   title.
 - The game has nine songs, so up to nine of yours are used, in name order. Each one takes the place of one of the
-  game's songs. The rest of the game's songs still play, and EA Trax can switch any of them off.
+  game's songs.
+- **My Corner > CUSTOM TRACKS** lists your songs, each with an ON/OFF switch. CUSTOM TRACKS at the top turns them all
+  off or on, and THE GAME'S OWN SONGS says whether the game's soundtrack still plays alongside them (OFF: only your
+  songs play). A keeps the changes, B leaves them. The songs change at once: a song that is playing finishes first.
+  The same three choices are the launcher's **Custom tracks** setting (`custom_tracks` in `settings.toml`: 0 the
+  game's songs, 1 custom songs only, 2 both); switched-off songs are listed in `custom tracks off.txt`.
 - **Loading loops** repeat for as long as the loading screen is up, so make them seamless: cut them on the beat, and
   keep the start and end close to silence or matched to each other, or you'll hear a click where they join. About 5 to 10
   seconds is plenty. MP3s exported by LAME (Audacity, Reaper and most others) loop without a gap.
-- On a PC a fight loads in about a second, so turn on **Classic loading screens** (PC Settings, or the launcher's
-  settings) to keep the loading screen up long enough to hear the loop. An online server's owner can set it for every
+- On a PC a fight loads in about a second, so turn on **CLASSIC LOADING SCREENS** (the last row of My Corner > CUSTOM
+  TRACKS, or the launcher's settings) to keep the loading screen up long enough to hear the loop. An online server's owner can set it for every
   fight on that server.
 - **Ring entrances** get an arena reverb, as the game's own entrance music has, so leave an `.entrance` file dry.
 

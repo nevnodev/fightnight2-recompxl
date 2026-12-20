@@ -54,6 +54,8 @@ std::string Screen();                           // screens.cpp
 void AchievementsEvent(const std::string& name);  // achievements.cpp
 void PcPageEnter();                               // pc_page.cpp
 void PcPageLoaded(uint32_t settings_const);
+void CustomTracksScreens(uint32_t big, uint32_t size);  // custom_tracks_screen.cpp
+void CustomTracksScreenEnter();
 void TypingEvent(const std::string& name);       // typing.cpp
 void TypingFetch();                              // typing.cpp: callGF("FN2_VKBKEY") looked up
 void TypingFree(bool free, bool secret);         // typing.cpp: our entries take any character (a password's said "star")
@@ -366,6 +368,7 @@ void Edit(uint32_t big, uint32_t size) {
     }
     if (gm && gm_size == 135136 && !fn2::OwnMenus() && GameModesRow(gm)) LOGR("fn2: GAME MODES has NETPLAY");
     if (settings) fn2::PcPageLoaded(settings);
+    fn2::CustomTracksScreens(big, size);  // My Corner's CUSTOM TRACKS row, the EA TRAX screen in its mode
     if (set_apt && set_apt_size == 46005 && settings && fn2::LanRulesOpening() &&
         ApplyV(set_apt, kLanRules, std::size(kLanRules), "the LAN rules screen")) {
         PointText(settings, 285, "$FN2GT");  // the Widescreen row: label, OFF, ON
@@ -2669,6 +2672,7 @@ void LanPopupTick(X86Context& ctx) {
 uint32_t PopupTextSet(uint32_t obj, const char* id) {
     const char* ours = !std::strcmp(id, "$FN2LAN")   ? "QUIT GAME"  // the sixth title row
                        : !std::strcmp(id, "$FN2NET") ? "NETPLAY"    // GAME MODES' fourth row
+                       : !std::strcmp(id, "$FN2CT")  ? "CUSTOM TRACKS"  // My Corner's fourth row (custom_tracks_screen.cpp)
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"
@@ -2809,6 +2813,7 @@ X86_FUNC(sub_00260D54) {
         const std::string name = kernel::ReadCString(kernel::R32(key), 64);
         fn2::AchievementsEvent(name);
         if (name == "FN2_PCMODE") fn2::PcPageEnter();
+        if (name == "FN2_CUSTOMTRAX") fn2::CustomTracksScreenEnter();
         if (name == "FN2_VKBOPEN" || name == "FN2_VKBCLOSE") fn2::TypingEvent(name);
         if (name == "FN2_VKBCLOSE") fn2::KbClosed();
         if (name == "PlayFeSfx" && fn2::MuteForward()) {  // A that opens a prompt: its own sound (helpin), no forward

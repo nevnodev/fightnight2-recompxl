@@ -22,6 +22,23 @@ Newest first. Each entry: date, what changed, what was learned, what's next.
 
 ## Log
 
+### 2026-12-19 - Custom tracks change while the game runs; My Corner > CUSTOM TRACKS
+- sdk disc layer (345039a): Compose/SetPiece/Watch: music.big and intro.big are built from pieces at fixed places
+  (the game reads their tables once, at 3.5 s), so a song is swapped later without the game noticing; a read at a
+  place's start puts in the waiting song, so the one playing finishes first. Banks swap with Disc::Replace.
+- custom_tracks: 0 the game's songs, 1 custom songs only (repeated to fill the nine places), 2 both; switched-off
+  songs in `custom tracks off.txt`; a server's songs and leaving it refresh the places at once.
+- custom_tracks_screen.cpp: My Corner (mycorner.apt 134832) gets a fourth row, CUSTOM TRACKS: menuarray made by
+  InitArray with "$FN2CT" (a Trace constant renamed), menuItem3.setOnInput(CROSS, callGF2) in the DEMO_VERSION block,
+  callGF2's body callGF("FN2_CUSTOMTRAX"); goEATrax(). The EA TRAX screen opens in our mode: FEA_LoadTrax's adders
+  (0xC9280 numbers, 0x9E9D0 bools) and the song names (0x17EB50 from 0xC942B, empty artist) give our rows; FEA_SaveTrax
+  (0xC8EF0) is ours; FEA_PlayTrax skipped. Playstyle choice 0 (item 115) is OFF.
+- PC Settings' bAutosave row is SHOW FRAMES A SECOND again (classic loading moved to the CUSTOM TRACKS screen).
+- Checked on Windows: the row, the screen (own songs, switches), saves "1,1,0,1,1" -> still tippin off, Survival
+  moved to the first place and JaeP the game's again; "0,1,0,1,1" -> mode 0, the last place the game's own.
+- Open: My Corner's fourth row has no torn-paper strip behind it (the clip has three); the screen's title still
+  reads EA TRAX and its X PLAY MUSIC does nothing.
+
 ### 2026-12-19 - Classic loading screens (classic_loading: off, 10, 20 or 30 s)
 - src/game/classic_loading.cpp: the loading screen's Apt_LoadGame (0xB90C0) sets the front end's state [0x364A38] to 2;
   the front end's frame (0xCC3DB) then starts the load with 0xCC050. While the hold lasts that returns at once, so

@@ -833,10 +833,15 @@ X86_EXTERN_FUNC(__imp__sub_000940C0);
 X86_FUNC(sub_0017EB50) {
     const uint32_t song = kernel::R32(ctx.esp + 4);
     const uint32_t out[3] = {kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12), kernel::R32(ctx.esp + 16)};
+    const uint32_t from = kernel::R32(ctx.esp);
     __imp__sub_0017EB50(ctx, base);
     if (song >= 9) return;
     fn2::Shown shown;
-    {
+    std::string row;
+    if (from == 0xC942B && fn2::CustomTracksScreenName(row)) {
+        shown.title = row;  // My Corner > CUSTOM TRACKS (custom_tracks_screen.cpp): a row's name, no artist
+        if (row.empty()) return;
+    } else {
         std::lock_guard<std::mutex> hold(fn2::g_shown_lock);
         shown = fn2::g_shown[song];
     }
