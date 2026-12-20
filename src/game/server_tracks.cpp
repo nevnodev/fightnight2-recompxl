@@ -49,6 +49,7 @@ namespace {
 std::atomic<bool> g_busy{false};
 std::mutex g_note_lock;
 std::string g_note;  // what to tell the player when it is done (ServerTracksNote)
+std::atomic<bool> g_signed_in{false};  // a server's songs synced since the game started: only then are they played
 
 // a UTF-8 name as a path
 fs::path U8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
@@ -243,6 +244,7 @@ void Sync(std::string host, uint16_t port) {
     }
     if (!failed) std::ofstream(dir / "index.txt", std::ios::binary) << index;
     std::ofstream(Root() / "active.txt", std::ios::binary) << FolderName(host, port);
+    g_signed_in = true;
     LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
          songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
     CustomTracksRefresh();  // in their places now: a song playing finishes first
@@ -299,8 +301,9 @@ std::string ServerTracksNote() {
     return out;
 }
 
-// custom_tracks.cpp, at the start: the folder of the server whose tracks were on at its last sign-in, else empty
+// custom_tracks.cpp: the folder of the server signed in to (this run) with its tracks on, else empty
 fs::path ServerTracksFolder() {
+    if (!g_signed_in) return {};  // not signed in to it this time: off line, the player's own setting alone
     std::string active = ReadFile(Root() / "active.txt");
     while (!active.empty() && (active.back() == '\n' || active.back() == '\r' || active.back() == ' ')) active.pop_back();
     if (active.empty() || active.find_first_of("/\\") != std::string::npos || active[0] == '.') return {};
