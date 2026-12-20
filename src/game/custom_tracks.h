@@ -15,4 +15,15 @@ struct Pcm {
 // .mp3, .flac or .wav; false with the reason
 bool DecodeAudio(const std::filesystem::path& path, Pcm& out, std::string& error);
 
+extern uint32_t custom_tracks;  // 0 the game's songs only, 1 custom songs only, 2 both
+void CustomTracksLoad();        // at the start
+void CustomTracksRefresh();     // the songs again as the settings and folders now say, while the game runs
+// the player's own songs (My Corner > CUSTOM TRACKS): their names and whether each is on
+struct OwnSong {
+    std::string name;
+    bool on = true;
+};
+std::vector<OwnSong> CustomTracksOwn();
+void CustomTracksSetOwn(const std::vector<OwnSong>& songs);  // saved, then the songs refreshed
+
 }  // namespace fn2

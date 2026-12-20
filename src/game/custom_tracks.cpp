@@ -32,7 +32,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <atomic>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <thread>
 #include <map>
 #include <memory>
 #include <string>
@@ -49,6 +53,9 @@
 namespace fn2 {
 
 namespace fs = std::filesystem;
+uint32_t custom_tracks = 2;  // the setting: 0 the game's songs only, 1 custom songs only, 2 the game's and custom
+extern const char* const kCustomTracksChoices[];
+const char* const kCustomTracksChoices[] = {"Off (the game's own songs)", "Custom songs only", "The game's songs and custom songs", nullptr};
 fs::path ServerTracksFolder();  // server_tracks.cpp: the songs of the server last signed in to with its tracks on
 
 
@@ -468,112 +475,353 @@ bool Decode(const fs::path& p, Pcm& pcm) {
 
 }  // namespace
 
-// after the disc is mounted, before the game starts: the songs' files rebuilt in memory
-void CustomTracksLoad() {
+namespace {
+
+// ---- the songs in their places, at the start and while the game runs ----
+//
+// The game reads each archive's table (music.big, intro.big) once, at its start, so the archives are composed
+// (kernel::Disc::Compose) with every place at a fixed spot kCap apart, its table entry kCap long: a place's stream is
+// then changed on its own (SetPiece) without moving the others. A new stream waits (pending) until the game next starts
+// reading that place from its beginning (Watch), so a song or entrance playing goes on to its end as it was; a place
+// not playing changes at its next start. The loading loops' banks are read whole when a fight loads: replaced at once.
+// The game's own streams stay on the disc image (pieces read from it), so composing costs no memory.
+constexpr uint32_t kHead = 0x1000;      // the table's room
+constexpr uint32_t kCap = 0x0E000000;   // a place's room: 224 MB, 17 minutes of a 48 kHz song
+constexpr uint32_t kPoolMore = 0xC0000;  // the music memory added when custom songs may load while the game runs
+
+struct Archive {
+    const char* file;
+    int at_slot[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // a place's index in the table, by slot
+    kernel::DiscPiece stock[9];                              // the game's own stream of each slot
+    std::mutex lock;
+    std::shared_ptr<const std::vector<uint8_t>> pending[9];  // to put in at that place's next start (null: none)
+    bool pending_stock[9] = {};                              // ... or the game's own back
+};
+Archive g_music{"music.big"}, g_intro{"intro.big"};
+std::shared_ptr<const std::vector<uint8_t>> g_stock_bank[9][2];  // the disc's banks, to put back
+
+// what each slot holds now, or is about to (a song's files and their times), so an unchanged one is not built again
+struct Built {
+    std::string key;  // empty: the game's own
+    std::string artist, title;
+};
+Built g_built[9];
+std::mutex g_shown_lock;  // g_shown, read by the now-playing hook on the game's thread
+
+bool g_composed = false;
+std::mutex g_apply_lock;  // one Apply at a time
+std::atomic<int> g_wanted{0}, g_done{0};  // Refresh asks, its thread answers the latest
+
+std::string Path(const char* file) { return std::string(kMusicDir) + file; }
+
+// the archive's table read from the disc, then the archive composed with each place at its fixed spot
+bool ComposeArchive(kernel::Disc* disc, Archive& a) {
+    uint64_t image = 0;
+    uint32_t size = 0;
+    if (!disc->ImagePlace(Path(a.file), image, size)) return false;
+    const kernel::Disc::Entry* e = disc->Find(Path(a.file));
+    std::vector<uint8_t> head(std::min<uint32_t>(size, kHead));
+    if (!e || disc->Read(*e, 0, head.data(), uint32_t(head.size())) != head.size()) return false;
+    if (head.size() < 16 || std::memcmp(head.data(), "BIGF", 4) != 0) return false;
+    const uint32_t count = BE32(&head[8]);
+    if (count != 9) return false;
+    std::vector<BigEntry> entries;
+    size_t at = 16;
+    for (uint32_t i = 0; i < count; i++) {
+        if (at + 9 > head.size()) return false;
+        BigEntry b;
+        b.offset = BE32(&head[at]);
+        b.size = BE32(&head[at + 4]);
+        at += 8;
+        while (at < head.size() && head[at]) b.name += char(head[at++]);
+        at++;
+        if (uint64_t(b.offset) + b.size > size || b.size > kCap) return false;
+        entries.push_back(std::move(b));
+    }
+    // the new table: the same entries, each kCap long at kHead + its index * kCap
+    auto table = std::make_shared<std::vector<uint8_t>>(head.begin(), head.begin() + std::min<size_t>(at, kHead));
+    std::vector<kernel::DiscPiece> pieces(1 + count);
+    size_t t = 16;
+    for (uint32_t i = 0; i < count; i++) {
+        PutBE32(*table, t, kHead + i * kCap);
+        PutBE32(*table, t + 4, kCap);
+        t += 8 + entries[i].name.size() + 1;
+        for (int k = 0; k < 9; k++)
+            if (Lower(entries[i].name) == Lower(kSlots[k].asf)) {
+                a.at_slot[k] = int(i);
+                a.stock[k] = {kHead + uint64_t(i) * kCap, entries[i].size, nullptr, image + entries[i].offset};
+            }
+        pieces[1 + i] = {kHead + uint64_t(i) * kCap, entries[i].size, nullptr, image + entries[i].offset};
+    }
+    for (int k = 0; k < 9; k++)
+        if (a.at_slot[k] < 0) return false;
+    PutBE32(*table, 4, kHead + count * kCap);
+    pieces[0] = {0, uint32_t(table->size()), table, 0};
+    if (!disc->Compose(Path(a.file), kHead + count * kCap, std::move(pieces))) return false;
+    // a place starting to play takes what waits for it
+    Archive* ap = &a;
+    disc->Watch(Path(a.file), [ap, disc](uint64_t pos, uint32_t) {
+        if (pos < kHead || (pos - kHead) % kCap) return;
+        const int index = int((pos - kHead) / kCap);
+        for (int k = 0; k < 9; k++) {
+            if (ap->at_slot[k] != index) continue;
+            std::lock_guard<std::mutex> hold(ap->lock);
+            if (!ap->pending[k] && !ap->pending_stock[k]) return;
+            kernel::DiscPiece piece = ap->stock[k];
+            if (ap->pending[k]) piece.size = uint32_t(ap->pending[k]->size()), piece.bytes = ap->pending[k];
+            disc->SetPiece(Path(ap->file), size_t(1 + index), piece);
+            ap->pending[k].reset();
+            ap->pending_stock[k] = false;
+            LOGR("custom tracks: %s, %s: the new one in", ap->file, kSlots[k].asf);
+            return;
+        }
+    });
+    return true;
+}
+
+void Pend(Archive& a, int slot, std::shared_ptr<const std::vector<uint8_t>> bytes) {
+    std::lock_guard<std::mutex> hold(a.lock);
+    a.pending[slot] = std::move(bytes);
+    a.pending_stock[slot] = !a.pending[slot];
+}
+
+// the player's own songs switched off (My Corner > CUSTOM TRACKS), by lower-case name: "custom tracks off.txt"
+fs::path OffFile() { return app::ExeDir() / "custom tracks off.txt"; }
+std::vector<std::string> SwitchedOff() {
+    std::vector<std::string> out;
+    std::ifstream f(OffFile());
+    for (std::string line; std::getline(f, line);) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty() && line[0] != '#') out.push_back(Lower(line));
+    }
+    return out;
+}
+
+// the songs wanted, in their order: a server's first, then the player's own; switched-off ones left out
+struct Wanted {
+    Song song;
+    bool server = false;
+    bool on = true;
+};
+std::vector<Wanted> AllSongs() {
+    std::vector<Wanted> all;
     const fs::path own = Folder(), server = ServerTracksFolder();
-    if (own.empty() && server.empty()) return;
-    const fs::path dir = server.empty() ? own : server;  // named in the log
+    if (!server.empty())
+        for (Song& s : FindSongs(server)) all.push_back({std::move(s), true, true});
+    if (!own.empty())
+        for (Song& s : FindSongs(own)) {
+            bool taken = false;
+            for (const Wanted& w : all) taken |= Lower(w.song.name) == Lower(s.name);
+            if (!taken) all.push_back({std::move(s), false, true});
+        }
+    const std::vector<std::string> off = SwitchedOff();
+    for (Wanted& w : all)
+        w.on = std::find(off.begin(), off.end(), Lower(w.song.name)) == off.end();
+    return all;
+}
+
+std::string KeyOf(const Song& s) {
+    std::string key;
+    std::error_code ec;
+    for (const fs::path* p : {&s.full, &s.load1, &s.load2, &s.entrance}) {
+        key += p->string() + "|";
+        if (!p->empty()) key += std::to_string(fs::last_write_time(*p, ec).time_since_epoch().count()) + "|";
+    }
+    return key;
+}
+
+// one slot given a song (built now) or the game's own back; false when the song could not be built
+bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
+    const Slot& place = kSlots[slot];
+    if (!s) {
+        Pend(g_music, slot, nullptr);
+        Pend(g_intro, slot, nullptr);
+        for (int b = 0; b < 2; b++)
+            if (g_stock_bank[slot][b]) disc->Replace(Path(b ? place.bank2 : place.bank1), g_stock_bank[slot][b]);
+        std::lock_guard<std::mutex> hold(g_shown_lock);
+        g_shown[slot] = {};
+        LOGR("custom tracks: %s is the game's own again", place.asf);
+        return true;
+    }
+    Pcm full;
+    if (!Decode(s->full, full)) return false;
+    const size_t most = size_t(kCap / 2 / 61 * 28 * 9 / 10);  // the frames a place has room for, with its header
+    if (full.Frames() > most) {
+        LOGW("custom tracks: %s is longer than a place's %u MB: cut to %.0f s", s->name.c_str(), kCap >> 20,
+             double(most) / full.rate);
+        full.lr.resize(most * 2);
+    }
+    std::string error;
+    std::vector<uint8_t> orig(g_music.stock[slot].size), iorig(g_intro.stock[slot].size);
+    const kernel::Disc::Entry* me = disc->Find(Path(g_music.file));
+    const kernel::Disc::Entry* ie = disc->Find(Path(g_intro.file));
+    // the game's own header of each (from the image: the composed file's place, the stock piece)
+    if (!me || !ie || disc->Read(*me, g_music.stock[slot].at, orig.data(), 0x400) == 0 ||
+        disc->Read(*ie, g_intro.stock[slot].at, iorig.data(), 0x400) == 0)
+        return false;
+    // (the place may hold an earlier custom stream: its header is one of the same shape, as good)
+    auto stream = std::make_shared<std::vector<uint8_t>>();
+    if (!BuildStream(orig, full, *stream, error)) {
+        LOGW("custom tracks: %s: %s", s->name.c_str(), error.c_str());
+        return false;
+    }
+    Pcm ent;
+    if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
+    ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
+    Dump(s->name + ".entrance-built", ent);
+    auto entrance = std::make_shared<std::vector<uint8_t>>();
+    if (!BuildStream(iorig, ent, *entrance, error)) {
+        LOGW("custom tracks: %s entrance: %s", s->name.c_str(), error.c_str());
+        entrance.reset();
+    }
+    // the loading loops: a song with one loop has it in both of its place's banks
+    const fs::path loops[2] = {s->load1.empty() ? s->load2 : s->load1, s->load2.empty() ? s->load1 : s->load2};
+    int loops_done = 0;
+    for (int b = 0; b < 2; b++) {
+        const char* bank = b ? place.bank2 : place.bank1;
+        if (!bank || !g_stock_bank[slot][b]) continue;
+        Pcm loop;
+        std::shared_ptr<const std::vector<uint8_t>> use = g_stock_bank[slot][b];
+        if (!loops[b].empty() && Decode(loops[b], loop)) {
+            auto bytes = std::make_shared<std::vector<uint8_t>>();
+            if (!BuildBank(*g_stock_bank[slot][b], loop, *bytes, error)) {
+                LOGW("custom tracks: %s loop %d: %s", s->name.c_str(), b + 1, error.c_str());
+            } else {
+                // the music memory holds the biggest bank beside what the disc's need (theirs are at most 218 KB)
+                const uint32_t pool = (kMusicPool + uint32_t(bytes->size()) - 0x30000 + 0xFFFF) & ~0xFFFFu;
+                if (at_start) g_music_pool = std::max(g_music_pool, pool);
+                if (pool > g_music_pool) {
+                    LOGW("custom tracks: %s loop %d needs %u KB of music memory, %u KB were set at the start: the "
+                         "game's own loop until the next start", s->name.c_str(), b + 1, pool >> 10, g_music_pool >> 10);
+                } else {
+                    use = bytes;
+                    loops_done++;
+                    if (const char* dump = std::getenv("FN2_CUSTOM_TRACKS_DUMP"); dump && *dump)
+                        if (std::FILE* f = std::fopen((fs::path(dump) / bank).string().c_str(), "wb")) {
+                            std::fwrite(bytes->data(), 1, bytes->size(), f);
+                            std::fclose(f);
+                        }
+                }
+            }
+        }
+        disc->Replace(Path(bank), use);
+    }
+    Pend(g_music, slot, stream);
+    if (entrance) Pend(g_intro, slot, entrance);
+    else Pend(g_intro, slot, nullptr);
+    // "Artist - Title.mp3" names both; otherwise the name is the title
+    {
+        std::lock_guard<std::mutex> hold(g_shown_lock);
+        Shown& shown = g_shown[slot];
+        const size_t dash = s->name.find(" - ");
+        shown.title = Upper(dash == std::string::npos ? s->name : s->name.substr(dash + 3));
+        shown.artist = dash == std::string::npos ? std::string() : Upper(s->name.substr(0, dash));
+        shown.album = "CUSTOM TRACK";
+    }
+    LOGR("custom tracks: %s in place of %s (%.0f s at %u Hz, entrance %s, %d loading loop%s)", s->name.c_str(), place.asf,
+         double(full.Frames()) / full.rate, full.rate, s->entrance.empty() ? "from the song" : "its own", loops_done,
+         loops_done == 1 ? "" : "s");
+    return true;
+}
+
+// every slot as the settings and folders now want it; only changed slots are built
+void Apply(bool at_start) {
+    std::lock_guard<std::mutex> hold(g_apply_lock);
+    kernel::Disc* disc = kernel::MountedDiscForChanges();
+    if (!disc || !g_composed) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<const Song*> use;
+    const std::vector<Wanted> all = AllSongs();
+    const uint32_t mode = custom_tracks;  // 0 the game's songs, 1 custom songs only, 2 both
+    if (mode)
+        for (const Wanted& w : all)
+            if ((w.on || w.server) && use.size() < 9) use.push_back(&w.song);
+    // custom songs only: they fill every place, over again if fewer than nine
+    for (size_t i = 0, n = use.size(); mode == 1 && n && use.size() < 9; i++) use.push_back(use[i % n]);
+    int changed = 0, songs = 0;
+    for (int i = 0; i < 9; i++) {
+        const int slot = kFillOrder[i];
+        const Song* s = i < int(use.size()) ? use[size_t(i)] : nullptr;
+        const std::string key = s ? KeyOf(*s) : std::string();
+        if (key == g_built[slot].key) {
+            songs += s != nullptr;
+            continue;
+        }
+        if (Fill(disc, slot, s, at_start)) {
+            g_built[slot].key = key;
+            songs += s != nullptr;
+        } else {
+            Fill(disc, slot, nullptr, at_start);
+            g_built[slot].key.clear();
+        }
+        changed++;
+    }
+    if (changed)
+        LOGR("custom tracks: %d custom song%s in place, %d place%s changed in %.1f s", songs, songs == 1 ? "" : "s", changed,
+             changed == 1 ? "" : "s", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+}
+
+}  // namespace
+
+// after the disc is mounted, before the game starts: the archives composed, the songs put in their places
+void CustomTracksLoad() {
     kernel::Disc* disc = kernel::MountedDiscForChanges();
     if (!disc) {
         LOGW("custom tracks: the game is not a disc image, so custom tracks are off (folder installs come later)");
         return;
     }
-    // a server's songs first (its owner's), then the player's own; the game's own keep the places left
-    std::vector<Song> songs = server.empty() ? std::vector<Song>() : FindSongs(server);
-    if (!server.empty()) LOGR("custom tracks: %zu song%s of the server's from %s", songs.size(), songs.size() == 1 ? "" : "s",
-                              server.string().c_str());
-    if (!own.empty())
-        for (Song& s : FindSongs(own)) {
-            bool taken = false;
-            for (const Song& t : songs) taken |= Lower(t.name) == Lower(s.name);
-            if (!taken) songs.push_back(std::move(s));
-        }
-    if (songs.empty()) return;
-    if (songs.size() > 9) {
-        LOGW("custom tracks: %zu songs, the game has places for 9: the first 9 by name are used", songs.size());
-        songs.resize(9);
-    }
-    const auto t0 = std::chrono::steady_clock::now();
-    std::vector<uint8_t> music, intro;
-    std::vector<BigEntry> music_entries, intro_entries;
-    if (!disc->Load(std::string(kMusicDir) + "music.big", music) || !ReadBig(music, music_entries) ||
-        !disc->Load(std::string(kMusicDir) + "intro.big", intro) || !ReadBig(intro, intro_entries) ||
-        music_entries.size() < 9 || intro_entries.size() < 9) {
+    if (!ComposeArchive(disc, g_music) || !ComposeArchive(disc, g_intro)) {
         LOGE("custom tracks: the disc's music archives could not be read");
         return;
     }
-    auto entry = [](std::vector<BigEntry>& v, const char* name) -> BigEntry* {
-        for (BigEntry& e : v)
-            if (Lower(e.name) == Lower(name)) return &e;
-        return nullptr;
-    };
-    int used = 0;
-    for (size_t i = 0; i < songs.size(); i++) {
-        const Song& s = songs[i];
-        const Slot& slot = kSlots[kFillOrder[i]];
-        Pcm full;
-        if (!Decode(s.full, full)) continue;
-        BigEntry* m = entry(music_entries, slot.asf);
-        BigEntry* in = entry(intro_entries, slot.asf);
-        if (!m || !in) continue;
-        std::string error;
-        auto stream = std::make_shared<std::vector<uint8_t>>();
-        const std::vector<uint8_t> orig(music.begin() + m->offset, music.begin() + m->offset + m->size);
-        if (!BuildStream(orig, full, *stream, error)) {
-            LOGW("custom tracks: %s: %s", s.name.c_str(), error.c_str());
-            continue;
-        }
-        m->bytes = stream;
-        // the entrance: its own file, or the song's start
-        Pcm ent;
-        if (s.entrance.empty() || !Decode(s.entrance, ent)) ent = Cut(full, 40.0, 4.0);
-        ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
-        Dump(s.name + ".entrance-built", ent);
-        auto entrance = std::make_shared<std::vector<uint8_t>>();
-        const std::vector<uint8_t> iorig(intro.begin() + in->offset, intro.begin() + in->offset + in->size);
-        if (BuildStream(iorig, ent, *entrance, error)) in->bytes = entrance;
-        else LOGW("custom tracks: %s entrance: %s", s.name.c_str(), error.c_str());
-        // the loading loops: a song with one loop has it in both of its place's banks
-        const fs::path loops[2] = {s.load1.empty() ? s.load2 : s.load1, s.load2.empty() ? s.load1 : s.load2};
-        int loops_done = 0;
+    for (int k = 0; k < 9; k++)
         for (int b = 0; b < 2; b++) {
-            const char* bank = b ? slot.bank2 : slot.bank1;
-            Pcm loop;
-            if (!bank || loops[b].empty() || !Decode(loops[b], loop)) continue;
-            std::vector<uint8_t> borig;
-            const std::string path = std::string(kMusicDir) + bank;
-            if (!disc->Load(path, borig)) continue;
+            const char* bank = b ? kSlots[k].bank2 : kSlots[k].bank1;
             auto bytes = std::make_shared<std::vector<uint8_t>>();
-            if (!BuildBank(borig, loop, *bytes, error)) {
-                LOGW("custom tracks: %s loop %d: %s", s.name.c_str(), b + 1, error.c_str());
-                continue;
-            }
-            // room for the biggest bank beside what the disc's needed (theirs are at most 218 KB)
-            g_music_pool = std::max<uint32_t>(g_music_pool, (kMusicPool + uint32_t(bytes->size()) - 0x30000 + 0xFFFF) & ~0xFFFFu);
-            if (const char* dump = std::getenv("FN2_CUSTOM_TRACKS_DUMP"); dump && *dump)
-                if (std::FILE* f = std::fopen((fs::path(dump) / bank).string().c_str(), "wb")) {
-                    std::fwrite(bytes->data(), 1, bytes->size(), f);
-                    std::fclose(f);
-                }
-            if (disc->Replace(path, bytes)) loops_done++;
+            if (bank && disc->Load(Path(bank), *bytes)) g_stock_bank[k][b] = bytes;
         }
-        // "Artist - Title.mp3" names both; otherwise the name is the title
-        Shown& shown = g_shown[kFillOrder[i]];
-        const size_t dash = s.name.find(" - ");
-        shown.title = Upper(dash == std::string::npos ? s.name : s.name.substr(dash + 3));
-        shown.artist = dash == std::string::npos ? std::string() : Upper(s.name.substr(0, dash));
-        shown.album = "CUSTOM TRACK";
-        LOGR("custom tracks: %s in place of %s (%.0f s at %u Hz, entrance %s, %d loading loop%s)", s.name.c_str(), slot.asf,
-             double(full.Frames()) / full.rate, full.rate, s.entrance.empty() ? "from the song" : "its own", loops_done,
-             loops_done == 1 ? "" : "s");
-        used++;
+    g_composed = true;
+    // room for loops that come later (a server's, a song switched on) when there are custom songs to be had
+    std::error_code ec;
+    if (!Folder().empty() || fs::is_directory(app::ExeDir() / "server tracks", ec)) g_music_pool = kMusicPool + kPoolMore;
+    Apply(true);
+    if (g_music_pool != kMusicPool)
+        LOGR("custom tracks: music memory %u KB (the game's %u KB) for the loading loops", g_music_pool >> 10, kMusicPool >> 10);
+}
+
+std::vector<OwnSong> CustomTracksOwn() {
+    std::vector<OwnSong> out;
+    for (const Wanted& w : AllSongs())
+        if (!w.server) out.push_back({w.song.name, w.on});
+    return out;
+}
+
+void CustomTracksSetOwn(const std::vector<OwnSong>& songs) {
+    std::vector<std::string> off;
+    for (const std::string& name : SwitchedOff()) {  // songs not listed (beyond the screen's rows) keep theirs
+        bool listed = false;
+        for (const OwnSong& s : songs) listed |= Lower(s.name) == name;
+        if (!listed) off.push_back(name);
     }
-    if (!used) return;
-    if (g_music_pool != kMusicPool) LOGR("custom tracks: music memory %u KB (the game's %u KB) for the loading loops", g_music_pool >> 10, kMusicPool >> 10);
-    disc->Replace(std::string(kMusicDir) + "music.big", WriteBig(music, music_entries));
-    disc->Replace(std::string(kMusicDir) + "intro.big", WriteBig(intro, intro_entries));
-    LOGR("custom tracks: %d song%s from %s ready in %.1f s", used, used == 1 ? "" : "s", dir.string().c_str(),
-         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    for (const OwnSong& s : songs)
+        if (!s.on) off.push_back(Lower(s.name));
+    std::ofstream f(OffFile(), std::ios::binary);
+    f << "# custom tracks switched off (My Corner > CUSTOM TRACKS), one song a line\n";
+    for (const std::string& name : off) f << name << "\n";
+    f.close();
+    CustomTracksRefresh();
+}
+
+// the songs again as the settings and folders now want them (a song switched, a server's songs come or gone), on a
+// thread of its own: the latest ask wins
+void CustomTracksRefresh() {
+    if (!g_composed) return;
+    const int ask = ++g_wanted;
+    std::thread([ask] {
+        if (ask != g_wanted.load()) return;  // a newer ask follows
+        Apply(false);
+        g_done = ask;
+    }).detach();
 }
 
 }  // namespace fn2
@@ -586,10 +834,15 @@ X86_FUNC(sub_0017EB50) {
     const uint32_t song = kernel::R32(ctx.esp + 4);
     const uint32_t out[3] = {kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12), kernel::R32(ctx.esp + 16)};
     __imp__sub_0017EB50(ctx, base);
-    if (song >= 9 || fn2::g_shown[song].title.empty()) return;
+    if (song >= 9) return;
+    fn2::Shown shown;
+    {
+        std::lock_guard<std::mutex> hold(fn2::g_shown_lock);
+        shown = fn2::g_shown[song];
+    }
+    if (shown.title.empty()) return;
     static uint32_t text = 0;
     if (!text) text = mem::AllocSystem(3 * 128);
-    const fn2::Shown& shown = fn2::g_shown[song];
     const std::string* lines[3] = {&shown.artist, &shown.title, &shown.album};
     const uint32_t esp = ctx.esp, ecx = ctx.ecx, eax = ctx.eax;
     for (int i = 0; i < 3; i++) {

@@ -36,6 +36,8 @@ extern bool hide_hud;                                    // src/game/hud.cpp
 extern bool unlock_all;                                  // src/game/unlock.cpp
 extern uint32_t classic_loading;                        // classic_loading.cpp
 extern const char* const kClassicLoadingChoices[];
+extern uint32_t custom_tracks;                          // custom_tracks.cpp
+extern const char* const kCustomTracksChoices[];
 extern uint32_t mouse_punch;                             // punch_input.cpp
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
@@ -175,6 +177,10 @@ const app::GameInfo app::kGame = {
          "The loading screen before a fight stays up for a while, as the Xbox's disc took, so its music is heard (the "
          "song's loading loop, or a custom track's .load1 and .load2). Off, the fight starts as soon as the PC has "
          "loaded it, in about a second.", fn2::kClassicLoadingChoices},
+        {"custom_tracks", nullptr, &fn2::custom_tracks, "Custom tracks",
+         "Your own songs, in the \"custom tracks\" folder beside the game (see the readme), in the menus, on the "
+         "loading screens and in the ring entrances: off, alone, or with the game's own songs. Each song can be "
+         "switched off in My Corner > CUSTOM TRACKS.", fn2::kCustomTracksChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "

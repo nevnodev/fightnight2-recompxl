@@ -1,7 +1,7 @@
 // A server's own tracks: when its owner turns them on (SERVER SETTINGS > SERVER TRACKS; INFO3_R's second flags byte,
 // 2), signing in to it downloads its songs (http://server:port/tracks/index.txt, a line a song: number, size,
 // modified, file name; then tracks/<number>) into "server tracks/<address>" beside the exe, and names that folder in
-// "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first at the next start, then the
+// "server tracks/active.txt". Custom tracks (custom_tracks.cpp) take those songs first (at once: CustomTracksRefresh), then the
 // player's own, and the game's own songs keep the places left. A server with its tracks off, signed in to, clears
 // active.txt if it named that server's folder. Only songs that changed are downloaded again; songs the server no
 // longer has are deleted from the folder.
@@ -40,6 +40,7 @@ static bool BadSock(Sock s) { return s < 0; }
 
 #include "app/app.h"
 #include "core/log.h"
+#include "game/custom_tracks.h"
 
 namespace fn2 {
 namespace fs = std::filesystem;
@@ -244,8 +245,9 @@ void Sync(std::string host, uint16_t port) {
     std::ofstream(Root() / "active.txt", std::ios::binary) << FolderName(host, port);
     LOGR("server tracks: %zu song file%s from %s:%u (%d downloaded, %d removed, %d failed)", songs.size(),
          songs.size() == 1 ? "" : "s", host.c_str(), port, fetched, removed, failed);
+    CustomTracksRefresh();  // in their places now: a song playing finishes first
     if (fetched || removed)
-        Note("This server's songs are downloaded. They play from the next time you start the game.");
+        Note("This server's songs are downloaded. They play from now on.");
     else if (failed)
         Note("Some of this server's songs could not be downloaded. They are tried again at the next sign-in.");
 }
@@ -259,8 +261,9 @@ void ServerTracksSync(const std::string& host, uint16_t port, bool on) {
         const std::string active = ReadFile(Root() / "active.txt");
         if (!active.empty() && active == FolderName(host, port)) {
             fs::remove(Root() / "active.txt", ec);
-            LOGR("server tracks: %s:%u turned its tracks off: the player's own from the next start", host.c_str(), port);
-            Note("This server no longer has its own songs. Yours play from the next time you start the game.");
+            LOGR("server tracks: %s:%u turned its tracks off: the player's own again", host.c_str(), port);
+            CustomTracksRefresh();
+            Note("This server no longer has its own songs. Yours play again.");
         }
         return;
     }
@@ -283,8 +286,9 @@ void ServerTracksLeave() {
     std::error_code ec;
     if (ReadFile(Root() / "active.txt").empty()) return;
     fs::remove(Root() / "active.txt", ec);
-    LOGR("server tracks: the server left: the player's own songs from the next start");
-    Note("Your own songs play from the next time you start the game.");
+    LOGR("server tracks: the server left: the player's own songs again");
+    CustomTracksRefresh();  // a server's song playing finishes, then the player's own (or the game's) take over
+    Note("Your own songs play again.");
 }
 
 // menus.cpp, each tick: a note for the player (once), else empty
