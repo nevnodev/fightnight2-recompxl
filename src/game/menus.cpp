@@ -1344,6 +1344,12 @@ Pop Answered(const std::vector<uint8_t>& a) {
             return Say("A CODE WAS SENT A MOMENT AGO. CHECK YOUR INBOX, OR TRY AGAIN IN " + std::to_string(wait) + " SECONDS.",
                        Pop::EnterOtp);
         return Say("THE SERVER COULD NOT SEND THE EMAIL. TRY AGAIN LATER.", Pop::Servers);
+    case Ask::CheckOtp:
+        g_entry.clear();
+        if (st == kBadCode)
+            return Say("THAT CODE IS NOT RIGHT, OR IT HAS RUN OUT. CHECK THE EMAIL, OR LEAVE IT EMPTY FOR A NEW ONE.", Pop::EnterOtp);
+        if (st == kOk || st == kPasswordWeak) return Say("THE CODE IS RIGHT. NOW CHOOSE A PASSWORD.", Pop::NewPw);
+        return Say("THE SERVER DID NOT CHECK THE CODE. TRY AGAIN.", Pop::EnterOtp);
     case Ask::Guest:
         if (st == kNickTaken) return g_entry.clear(), Say("SOMEONE ON THE SERVER IS USING " + g_nick + ". PICK ANOTHER.", Pop::EnterGuest);
         if (st == kNickBad)
@@ -1351,12 +1357,6 @@ Pop Answered(const std::vector<uint8_t>& a) {
                                         Pop::EnterGuest);
         [[fallthrough]];
     case Ask::SignInPw:
-    case Ask::CheckOtp:
-        g_entry.clear();
-        if (st == kBadCode)
-            return Say("THAT CODE IS NOT RIGHT, OR IT HAS RUN OUT. CHECK THE EMAIL, OR LEAVE IT EMPTY FOR A NEW ONE.", Pop::EnterOtp);
-        if (st == kOk || st == kPasswordWeak) return Say("THE CODE IS RIGHT. NOW CHOOSE A PASSWORD.", Pop::NewPw);
-        return Say("THE SERVER DID NOT CHECK THE CODE. TRY AGAIN.", Pop::EnterOtp);
     case Ask::SetPw:
         if (st == kBadPassword) {
             g_entry.clear();
