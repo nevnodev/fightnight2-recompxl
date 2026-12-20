@@ -8,6 +8,9 @@
 //   rest. "$FN2CT" is constant 0x15 (a Trace-only "****" of callGF2), shown as CUSTOM TRACKS (menus.cpp PopupTextSet).
 // - The DEMO_VERSION block's 24 bytes from 0x206B6: m_mainMenu["menuItem3"].setOnInput(CROSS, callGF2), the names
 //   constants 0x1C and 0x1D (callGF2's Trace-only texts) renamed.
+// - Down from EA TRAX wraps to OPTIONS (the focus manager's selectNextItem never reaches the fourth row; Up does): a
+//   fresh Down there is taken from the pad (MyCornerPad) and the row selected by name on the APT player's next update
+//   (MyCornerStep), with the cursor's sound, as a d-pad move.
 // - callGF2 (deprecated, never called; its 224 bytes from 0x204E4): callGF("FN2_CUSTOMTRAX") (constant 0x16, renamed),
 //   then goEATrax(), then a branch to its end.
 // FN2_CUSTOMTRAX (the function table's lookup, menus.cpp) puts the EA TRAX screen that opens next in our mode.
@@ -21,6 +24,7 @@
 // GAME'S OWN SONGS (off: custom songs only), the player's own songs (up to seven), CLASSIC LOADING SCREENS. Saving
 // sets those and skips the game's save; X (FEA_PlayTrax, a song's preview) does nothing.
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -32,6 +36,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "core/input.h"
 #include "game/custom_tracks.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -140,6 +145,49 @@ void MyCorner(uint32_t apt, uint32_t cst, uint32_t cst_size) {
     LOGR("custom tracks: My Corner has CUSTOM TRACKS%s", ok ? "" : " (a constant not found)");
 }
 }  // namespace
+
+std::string Screen();  // screens.cpp
+std::string FrontEndCall(X86Context& ctx, const char* fn, const char* path,
+                         std::initializer_list<const char*> args);  // menu_hover.cpp
+
+namespace {
+std::atomic<bool> g_on_eatrax{false};   // My Corner's EA TRAX row is the selected one
+std::atomic<bool> g_to_fourth{false};   // a Down there to turn into the fourth row
+}  // namespace
+
+// controller 1's poll: a fresh Down on My Corner's EA TRAX row goes to the fourth row (MyCornerStep)
+void MyCornerPad(input::Pad& pad) {
+    static bool was = false, held = false;  // held: this press is ours until it is let go
+    const bool down = (pad.buttons & (1u << input::kDown)) || pad.ly < -16000;
+    const bool fresh = down && !was;
+    was = down;
+    if (!down) {
+        held = false;
+        return;
+    }
+    if (fresh && g_on_eatrax && Screen() == "MYCORNER") {
+        held = true;
+        g_to_fourth = true;
+    }
+    if (!held) return;
+    pad.buttons &= uint16_t(~(1u << input::kDown));
+    if (pad.ly < -16000) pad.ly = 0;
+}
+
+// the APT player's update (menu_hover.cpp): which My Corner row is selected; the fourth row selected when asked
+void MyCornerStep(X86Context& ctx) {
+    if (Screen() != "MYCORNER") {
+        g_on_eatrax = false;
+        g_to_fourth = false;
+        return;
+    }
+    if (g_to_fourth.exchange(false)) {
+        FrontEndCall(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=updown"});
+        FrontEndCall(ctx, "selectItemByName", "_root.gFM", {"menuItem3"});
+    }
+    const std::string sel = FrontEndCall(ctx, "getSelectedItem", "_root.gFM", {});
+    g_on_eatrax = sel.size() >= 9 && sel.compare(sel.size() - 9, 9, "menuItem2") == 0;
+}
 
 // a front end archive just unpacked (menus.cpp Edit): My Corner given its row, EA TRAX's texts ours in our mode
 void CustomTracksScreens(uint32_t big, uint32_t size) {

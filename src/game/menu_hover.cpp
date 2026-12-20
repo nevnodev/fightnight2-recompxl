@@ -267,6 +267,11 @@ void Chase(X86Context& ctx, const std::string& box, float gx, float gy, const ch
 }
 
 // controller 1's poll, after HoverMove: the d-pad presses HoverStep asked for, each held 50 ms with 50 ms between
+// ActionScript by name, for the other front end code (custom_tracks_screen.cpp): on the APT player's update only
+std::string FrontEndCall(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args) {
+    return CallAS(ctx, fn, path, args);
+}
+
 void HoverPad(input::Pad& pad) {
     static int64_t until = 0;
     static bool down = false;
@@ -401,6 +406,7 @@ X86_FUNC(sub_001C77F0) {
 namespace fn2 {
 void TypingFrame(X86Context& ctx);  // typing.cpp
 void MenuLayerStep(X86Context& ctx);  // menu_layer.cpp
+void MyCornerStep(X86Context& ctx);   // custom_tracks_screen.cpp
 }
 
 // 0x1D5010 (thiscall on the APT player): its update; typing's popup check and the pointer's row after it
@@ -409,5 +415,6 @@ X86_FUNC(sub_001D5010) {
     __imp__sub_001D5010(ctx, base);
     fn2::TypingFrame(ctx);
     fn2::MenuLayerStep(ctx);
+    fn2::MyCornerStep(ctx);
     fn2::HoverStep(ctx);
 }

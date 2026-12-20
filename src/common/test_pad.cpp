@@ -28,6 +28,7 @@ bool EnterKeyDown();                     // punch_input.cpp: Enter held, in the 
 
 void PcSettingsKey(input::Pad& pad);  // src/game/menus.cpp
 void MenuLayerPad(input::Pad& pad);   // src/game/menu_layer.cpp
+void MyCornerPad(input::Pad& pad);    // src/game/custom_tracks_screen.cpp
 void TypingPad(input::Pad& pad);      // src/game/typing.cpp
 bool MoviePlaying();  // src/game/movies.cpp
 bool InputTrace();    // src/game/controls.cpp
@@ -99,6 +100,7 @@ void TestPad(int port, input::Pad& pad) {
         KeyboardMousePad(pad);
         FilePad(pad);
         MenuLayerPad(pad);
+        MyCornerPad(pad);
         PcSettingsKey(pad);
         TypingPad(pad);
         EnterStart(pad);
