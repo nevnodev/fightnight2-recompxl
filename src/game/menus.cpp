@@ -2510,14 +2510,20 @@ std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::in
     return AskAS(ctx, fn, path, args);
 }
 // the title menu of ours (menu_layer.cpp): up while none of these is
-bool TitleIdle() { return g_up == Pop::None && !g_menu_shown && !g_rows_hidden && !g_netplay_open && g_present == Pop::None; }
+bool TitleIdle() {
+    return g_up == Pop::None && !g_menu_shown && !g_rows_hidden && !g_netplay_open && g_present == Pop::None && g_press_b == 0;
+}
 void TitleNetplay(X86Context& ctx) {
     g_netplay_open = true;
     AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
 }
 void TitleQuit(X86Context& ctx) {
+    (void)ctx;
+    // B pressed for the player: the title's own B asks the quit question (FN2_QUIT), as B on the title does. Called
+    // straight, goPlayOnline could come back without asking (after a visit to the netplay menus), and the title menu
+    // came back up each time
     g_chosen = false;
-    AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
+    g_press_b = 6;
 }
 
 // a SERVER SETTINGS switch stepped: create-a-champ's leftright sound, the screen shown again on that row, the value
