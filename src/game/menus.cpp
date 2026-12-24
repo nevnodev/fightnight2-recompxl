@@ -2708,6 +2708,7 @@ uint32_t PopupTextSet(uint32_t obj, const char* id) {
     const char* ours = !std::strcmp(id, "$FN2LAN")   ? "QUIT GAME"  // the sixth title row
                        : !std::strcmp(id, "$FN2NET") ? "NETPLAY"    // GAME MODES' fourth row
                        : !std::strcmp(id, "$FN2CT")  ? "CUSTOM TRACKS"  // My Corner's fourth row (custom_tracks_screen.cpp)
+                       : !std::strcmp(id, "$FN2CTR") ? "RANDOM, CUSTOM TRACKS ON"  // EA TRAX's third play style (the same)
                        : !std::strcmp(id, "$FN2GT")  ? "GAME TYPE"  // the LAN rules screen's first row
                        : !std::strcmp(id, "$FN2GT0") ? "REGULAR"
                        : !std::strcmp(id, "$FN2GT1") ? "HARD HITS"

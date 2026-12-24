@@ -48,12 +48,13 @@ extern uint32_t classic_loading;  // classic_loading.cpp: 0 off, 1/2/3 10/20/30 
 namespace {
 std::mutex g_lock;
 bool g_mode = false;     // the EA TRAX screen is ours
-bool g_loading = false;  // inside FEA_LoadTrax
+bool g_loading = false;  // inside FEA_LoadTrax, in our mode
+bool g_loading_game = false;  // inside FEA_LoadTrax, the game's own EA TRAX
 int g_name = 0;          // the next trackname asked for
 bool g_with_game = true;  // THE GAME'S OWN SONGS, kept while CUSTOM TRACKS is off
 std::vector<OwnSong> g_songs;  // as the screen shows them
 
-constexpr size_t kMostSongs = 7;  // nine rows: the game's songs, seven songs, classic loading
+constexpr size_t kMostSongs = 8;  // nine rows: the game's songs, eight songs
 
 struct Row {
     std::string name;
@@ -67,7 +68,6 @@ std::vector<Row> Rows() {
         for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
         rows.push_back({name, g_songs[i].on});
     }
-    rows.push_back({"CLASSIC LOADING SCREENS", classic_loading != 0});
     return rows;
 }
 
@@ -110,12 +110,35 @@ bool Apply(uint32_t file, const std::vector<Patch>& patches) {
     for (const Patch& p : patches)
         for (size_t k = 0; k < p.was.size(); k++)
             if (kernel::G<uint8_t>(file + p.at + uint32_t(k)) != p.was[k]) {
-                LOGR("custom tracks: My Corner not patched: the bytes at %X are not as expected", p.at);
+                LOGR("custom tracks: a front end movie not patched: the bytes at %X are not as expected", p.at);
                 return false;
             }
     for (const Patch& p : patches)
         for (size_t k = 0; k < p.now.size(); k++) kernel::G<uint8_t>(file + p.at + uint32_t(k)) = p.now[k];
     return true;
+}
+
+// EA TRAX's top row (Playstyle) given a third choice, custom tracks on (always random): its clip's set-up (the action at
+// 0x9188 of eatrax.apt) makes m_arrText [$9802, $9801] and m_arrValues [0, 1] one member at a time, 32 bytes from
+// 0x91B6; they are made by InitArray instead, [$9802, $9801, "$FN2CTR"] (ours by EA_PushString, a file offset as the
+// movie's own) and [0, 1, 2], the rest filled with PushZero, Pop
+constexpr uint32_t kTraxAptSize = 41049;
+const char* const kCustomStyle = "$FN2CTR";  // a text ID: RANDOM, CUSTOM TRACKS ON (menus.cpp PopupTextSet)
+void ThreeStyles(uint32_t apt) {
+    const uint32_t ours = Text(kCustomStyle) - apt;
+    std::vector<uint8_t> now = {0xa2, 0x09,                                                       // 'm_arrText'
+                                0xa1, 0, 0, 0, uint8_t(ours), uint8_t(ours >> 8), uint8_t(ours >> 16),
+                                uint8_t(ours >> 24),                                              // ours (at 0x91BC)
+                                0xa2, 0x0b, 0xa2, 0x0a, 0xb5, 0x03, 0x42, 0x1d,                   // $9801, $9802: set
+                                0xa2, 0x0c, 0xb5, 0x02, 0x5a, 0x59, 0xb5, 0x03, 0x42, 0x1d,       // m_arrValues [0,1,2]
+                                0x59, 0x17, 0x59, 0x17};
+    const std::vector<Patch> patches = {
+        {0x91b6,
+         {0xa2, 0x09, 0x59, 0x42, 0x1d, 0xae, 0x09, 0x59, 0xa2, 0x0a, 0x4f, 0xae, 0x09, 0x5a, 0xa2, 0x0b, 0x4f, 0xa2, 0x0c,
+          0x59, 0x42, 0x1d, 0xae, 0x0c, 0x59, 0x59, 0x4f, 0xae, 0x0c, 0x5a, 0x5a, 0x4f},
+         now}};
+    if (!Apply(apt, patches)) return;
+    LOGR("custom tracks: EA TRAX's play style has %s", kCustomStyle);
 }
 
 void MyCorner(uint32_t apt, uint32_t cst, uint32_t cst_size) {
@@ -197,7 +220,7 @@ void CustomTracksScreens(uint32_t big, uint32_t size) {
         return (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24);
     };
     const uint32_t count = be(big + 8);
-    uint32_t e = big + 16, apt = 0, apt_size = 0, cst = 0, cst_size = 0, trax = 0;
+    uint32_t e = big + 16, apt = 0, apt_size = 0, cst = 0, cst_size = 0, trax = 0, trax_apt = 0;
     for (uint32_t i = 0; i < count && i < 64; i++) {
         const uint32_t off = be(e), len = be(e + 4);
         const std::string name = kernel::ReadCString(e + 8, 64);
@@ -205,11 +228,15 @@ void CustomTracksScreens(uint32_t big, uint32_t size) {
         if (name == "mycorner.apt") apt = big + off, apt_size = len;
         if (name == "mycorner.const") cst = big + off, cst_size = len;
         if (name == "eatrax.const") trax = big + off;
+        if (name == "eatrax.apt" && len == kTraxAptSize) trax_apt = big + off;
     }
     if (apt && apt_size == 134832 && cst && cst_size == 2818) MyCorner(apt, cst, cst_size);
     if (trax) {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (!g_mode) return;
+        if (!g_mode) {
+            if (trax_apt) ThreeStyles(trax_apt);
+            return;
+        }
         Point(trax, 106, "CUSTOM TRACKS");
         Point(trax, 115, "OFF");
         Point(trax, 116, "ON");
@@ -242,11 +269,12 @@ X86_FUNC(sub_000C9300) {
     {
         std::lock_guard<std::mutex> hold(fn2::g_lock);
         fn2::g_loading = fn2::g_mode;
+        fn2::g_loading_game = !fn2::g_mode;
         fn2::g_name = 0;
     }
     __imp__sub_000C9300(ctx, base);
     std::lock_guard<std::mutex> hold(fn2::g_lock);
-    fn2::g_loading = false;
+    fn2::g_loading = fn2::g_loading_game = false;
 }
 // a number added to a reply: nNumTracks and nPlayStyle ours in our mode
 X86_EXTERN_FUNC(__imp__sub_000C9280);
@@ -259,6 +287,10 @@ X86_FUNC(sub_000C9280) {
             if (key == "nNumTracks") kernel::W32(value, uint32_t(fn2::Rows().size()));
             if (key == "nPlayStyle") kernel::W32(value, fn2::custom_tracks != 0);
         }
+        // the game's own: the third play style while custom tracks are on
+        if (fn2::g_loading_game && fn2::custom_tracks &&
+            kernel::ReadCString(kernel::R32(ctx.ecx + 4), 32) == "nPlayStyle")
+            kernel::W32(kernel::R32(ctx.esp + 4), 2);
     }
     __imp__sub_000C9280(ctx, base);
 }
@@ -299,8 +331,6 @@ X86_FUNC(sub_000C8EF0) {
                 fn2::g_with_game = with_game;
                 fn2::custom_tracks = on ? (with_game ? 2 : 1) : 0;
                 for (size_t i = 0; i < fn2::g_songs.size() && i < fn2::kMostSongs; i++) fn2::g_songs[i].on = v[2 + i] != 0;
-                const bool classic = v[rows.size()] != 0;
-                if (classic != (fn2::classic_loading != 0)) fn2::classic_loading = classic ? 2 : 0;  // on: 20 s
                 app::Save();
                 LOGR("custom tracks: CUSTOM TRACKS saved (%s): mode %u", text.c_str(), fn2::custom_tracks);
                 const std::vector<fn2::OwnSong> songs = fn2::g_songs;
@@ -314,6 +344,23 @@ X86_FUNC(sub_000C8EF0) {
             }
             ctx.esp += 4;  // ret
             return;
+        }
+        // the game's own: the third play style is custom tracks on, saved as RANDOM (custom songs play only so)
+        const uint32_t n = std::min<uint32_t>(kernel::R32(ctx.esp + 4), 512);
+        std::string text;
+        for (uint32_t i = 0; i < n; i++) text += char(kernel::G<uint8_t>(ctx.esp + 12 + i));
+        const size_t eq = text.find('='), first = eq == std::string::npos ? 0 : eq + 1;  // "<style>,<status 0>,..."
+        if (first < text.size()) {
+            const bool custom = text[first] == '2';
+            if (custom) kernel::G<uint8_t>(ctx.esp + 12 + uint32_t(first)) = '1';
+            const uint32_t was = fn2::custom_tracks;
+            fn2::custom_tracks = custom ? (was ? was : (fn2::g_with_game ? 2 : 1)) : 0;
+            if (fn2::custom_tracks != was) {
+                LOGR("custom tracks: EA TRAX saved (%s): custom tracks %s", text.c_str(), custom ? "on" : "off");
+                app::Save();
+                hold.unlock();
+                fn2::CustomTracksRefresh();
+            }
         }
     }
     __imp__sub_000C8EF0(ctx, base);

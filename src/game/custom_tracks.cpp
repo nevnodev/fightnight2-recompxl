@@ -22,7 +22,7 @@
 // The songs are in a folder beside the exe, "custom tracks" (or "custom-tracks", or FN2_CUSTOM_TRACKS):
 //   Song.mp3            the full song (menus)
 //   Song.load1.mp3      a loading-screen loop; Song.load2.mp3 a second one (optional)
-//   Song.entrance.mp3   the ring entrance (optional: else the song's first 40 s, faded out)
+//   Song.entrance.mp3   the ring entrance (optional: else the place's own, the game's entrance music)
 // .flac and .wav as well. Songs in name order take the places of Fabolous, JaeP, YungWun, CzarNok, PitBull, Juv,
 // Shells, GetoBoys and Manhood, in that order (those with two loading loops first).
 #include <algorithm>
@@ -345,21 +345,6 @@ std::shared_ptr<std::vector<uint8_t>> WriteBig(const std::vector<uint8_t>& origi
         at += 8 + e.name.size() + 1;
     }
     PutBE32(*out, 4, uint32_t(out->size()));
-    return out;
-}
-
-// the song's first seconds, faded out at their end: an entrance of the song itself
-Pcm Cut(const Pcm& pcm, double seconds, double fade) {
-    Pcm out;
-    out.rate = pcm.rate;
-    const size_t n = std::min(pcm.Frames(), size_t(seconds * pcm.rate)), f = std::min(n, size_t(fade * pcm.rate));
-    out.lr.assign(pcm.lr.begin(), pcm.lr.begin() + n * 2);
-    for (size_t i = 0; i < f; i++) {
-        const float g = float(i) / float(f);
-        const size_t at = (n - 1 - i) * 2;
-        out.lr[at] = int16_t(out.lr[at] * g);
-        out.lr[at + 1] = int16_t(out.lr[at + 1] * g);
-    }
     return out;
 }
 
@@ -866,8 +851,11 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     // the entrance built beside the song's stream (it reads the song, unchanged from here)
     auto entrance = std::make_shared<std::vector<uint8_t>>();
     std::thread ent_build([&] {
-        Pcm ent;
-        if (s->entrance.empty() || !Decode(s->entrance, ent)) ent = Cut(full, 40.0, 4.0);
+        Pcm ent;  // only one made for the ring: else the game's own entrance for the place stays
+        if (s->entrance.empty() || !Decode(s->entrance, ent)) {
+            entrance.reset();
+            return;
+        }
         ArenaReverb(ent.lr, ent.rate);  // as the disc's entrance cuts
         if (level_tracks) LevelTo(ent, kStockEntranceLufs);  // then to the disc's entrance cuts' loudness
         Dump(s->name + ".entrance-built", ent);
@@ -937,7 +925,7 @@ bool Fill(kernel::Disc* disc, int slot, const Song* s, bool at_start) {
     if (entrance) Pend(g_intro, slot, entrance);
     else Pend(g_intro, slot, nullptr);
     LOGR("custom tracks: %s in place of %s (%.0f s at %u Hz, entrance %s, %d loading loop%s)", s->name.c_str(), place.asf,
-         double(full.Frames()) / full.rate, full.rate, s->entrance.empty() ? "from the song" : "its own", loops_done,
+         double(full.Frames()) / full.rate, full.rate, !entrance ? "the game's" : "its own", loops_done,
          loops_done == 1 ? "" : "s");
     return true;
 }
@@ -1102,7 +1090,8 @@ X86_FUNC(sub_0017EB50) {
     if (song >= 9) return;
     fn2::Shown shown;
     std::string row;
-    if (from == 0xC942B && fn2::CustomTracksScreenName(row)) {
+    if (from == 0xC942B) {  // FEA_LoadTrax's rows
+        if (!fn2::CustomTracksScreenName(row)) return;  // the game's own EA TRAX: its own songs' names
         shown.title = row;  // My Corner > CUSTOM TRACKS (custom_tracks_screen.cpp): a row's name, no artist
         if (row.empty()) return;
     } else {
@@ -1127,6 +1116,15 @@ X86_FUNC(sub_0017EB50) {
     }
     ctx.ecx = ecx;
     ctx.eax = eax;
+}
+
+// the menus' next song in order (0x17E6F0; 0x17E610 picks at random): custom tracks play only at random, as their
+// places are the game's songs' and its order theirs
+X86_EXTERN_FUNC(__imp__sub_0017E6F0);
+X86_EXTERN_FUNC(__imp__sub_0017E610);
+X86_FUNC(sub_0017E6F0) {
+    if (fn2::custom_tracks) __imp__sub_0017E610(ctx, base);
+    else __imp__sub_0017E6F0(ctx, base);
 }
 
 // the music pool's size, made bigger for long loading loops (above)
