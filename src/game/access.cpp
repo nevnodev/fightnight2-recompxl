@@ -94,7 +94,11 @@ void Speak(const char* utf8) {
         g_last = utf8;
     }
     LogF("SAY \"%s\"", utf8);
-    speech::Say(utf8);
+    static const bool log_only = [] {  // FN2_SPEECH_LOG_ONLY (tests): the log only, nothing said aloud
+        const char* e = std::getenv("FN2_SPEECH_LOG_ONLY");
+        return e && *e && *e != '0';
+    }();
+    if (!log_only) speech::Say(utf8);
 }
 
 void SpeakRepeat(void) {

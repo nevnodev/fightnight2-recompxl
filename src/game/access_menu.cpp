@@ -9,6 +9,9 @@
 //   A plain menu row is one label; a settings row is its value then its label ("EASY", "DIFFICULTY").
 // - Changing a value plays "leftright" (or "bbbleftright" for sliders) and redraws the value.
 // - Popups (such as "SAVE SETTINGS NOW?" with YES and NO) draw their text without a screen change or a cursor sound.
+#include <cstdlib>
+
+#include "core/input.h"
 #include "game/access.h"
 
 namespace fn2 {
@@ -414,8 +417,10 @@ static int SeenBefore(int i) {
 }
 
 static void FinishChange(char* say, int cap) {
+    // on Create Champ's screens the first text drawn is the new value, said even when it was on the screen before
+    // (the stance back to ORTHODOX, drawn when the screen opened, came out as its description alone)
     for (int i = 0; i < g_items_n; i++)
-        if (!IsLabel(g_items[i]) && !SeenBefore(i)) Append(say, cap, ", ", g_items[i]);
+        if ((i == 0 && g_desc_screen) || (!IsLabel(g_items[i]) && !SeenBefore(i))) Append(say, cap, ", ", g_items[i]);
     // a lone redraw is the new value even when the same text is drawn elsewhere on the screen (EA Trax's ON)
     if (!say[0] && g_items_n == 1) Append(say, cap, "", g_items[0]);
 }
@@ -681,7 +686,181 @@ static void LegendFinish(char* say, int cap) {
     }
 }
 
+// ---- Create Champ's head and build screens (createboxerhead.apt, createboxerbuild.apt): their values are the 3D
+// boxer's shape, set with the thumbsticks and never drawn as text. The head screen has eight zones (up and down,
+// "FEA_CreateBoxer_SetEdit?type=N"); each zone's two help texts name what the left and right sticks change, $1601..$1613
+// (setActive: zone 0 $1601/$1602, 1 $1601/$1603, 2 $1604/$1605, 3 and 4 $1608/$1609, 5 $1610/$1611, 6 $1606/$1607,
+// 7 $1612/$1613). The game's slider steps (access_create.cpp) say the new values ----
+static int g_head_zone;
+static char g_head_help[13][MAX_TEXT];
+static const int kHeadHelpL[8] = {1601, 1601, 1604, 1608, 1608, 1610, 1606, 1612};
+static const int kHeadHelpR[8] = {1602, 1603, 1605, 1609, 1609, 1611, 1607, 1613};
+static int g_slide_val[6], g_slide_changed;
+static ULONGLONG g_slide_quiet, g_slide_said;
+
+static int OnHeadScreen(void) { return !lstrcmpA(g_screen_id, "CREATEBOXERHEAD"); }
+static int OnBuildScreen(void) { return !lstrcmpA(g_screen_id, "CREATEBOXERBUILD"); }
+
+static const char* HeadHelp(int id) {
+    return id >= 1601 && id <= 1613 && g_head_help[id - 1601][0] ? g_head_help[id - 1601] : 0;
+}
+
+static void HeadZoneSay(char* say, int cap) {
+    char t[MAX_TEXT];
+    const int z = g_head_zone >= 0 && g_head_zone < 8 ? g_head_zone : 0;
+    wsprintfA(t, "Zone %d of 8", z + 1);
+    Append(say, cap, ". ", t);
+    if (const char* l = HeadHelp(kHeadHelpL[z])) Append(say, cap, ". ", "Left stick"), Append(say, cap, ", ", l);
+    if (const char* r = HeadHelp(kHeadHelpR[z])) Append(say, cap, ". ", "Right stick"), Append(say, cap, ", ", r);
+}
+
+void MenuSlider(int which, int value) {
+    if (which < 0 || which > 5) return;
+    EnterCriticalSection(&g_lock);
+    const ULONGLONG now = GetTickCount64();
+    if (!g_slide_changed) g_slide_said = now;  // a new run of moves: its first value after the quiet or the next 700 ms
+    g_slide_val[which] = value;
+    g_slide_changed |= 1 << which;
+    g_slide_quiet = now + 250;
+    LeaveCriticalSection(&g_lock);
+}
+
+// under g_lock, from MenuTick: the sliders that moved, once they rest (or every 700 ms while a stick is held)
+static void SliderSay(char* say, int cap, ULONGLONG now) {
+    if (!g_slide_changed || (now < g_slide_quiet && now < g_slide_said + 700)) return;
+    static const char* const kAxis[4] = {"left right", "up down", "left right", "up down"};
+    char t[MAX_TEXT];
+    for (int w = 0; w < 6; w++) {
+        if (!(g_slide_changed & (1 << w))) continue;
+        if (w >= 4) {
+            wsprintfA(t, "%s %d", w == 4 ? "Muscle" : "Fat", g_slide_val[w]);
+        } else {
+            const int z = g_head_zone >= 0 && g_head_zone < 8 ? g_head_zone : 0;
+            const char* name = HeadHelp(w < 2 ? kHeadHelpL[z] : kHeadHelpR[z]);
+            wsprintfA(t, "%s, %s %d", name ? name : (w < 2 ? "Left stick" : "Right stick"), kAxis[w], g_slide_val[w]);
+        }
+        Append(say, cap, ". ", t);
+    }
+    g_slide_changed = 0;
+    g_slide_said = now;
+}
+
+// ---- Create Champ's accessories (CREATEBOXERACCESSORY, and the career's CREATEBOXERACCCAREER): rows MOUTHGUARD $1701
+// .. HEAD GEAR $1711, and TRUNKS COLOR and SHOES COLOR ("$1704  $5101", "$1706  $5101"), each its item ($10xxx) then its
+// label. Opened, the screen draws the focused item's description first, then every label, then the focused row's item
+// and label; a move draws the description of the row reached, then the row left and the row reached (item, label each).
+// So the row reached is the last item and label, its description the first text ----
+static int g_acc_n;
+static char g_acc_id[24][32], g_acc_text[24][MAX_TEXT];
+
+static int OnAccScreen(void) {
+    return !lstrcmpA(g_screen_id, "CREATEBOXERACCESSORY") || !lstrcmpA(g_screen_id, "CREATEBOXERACCCAREER");
+}
+static int AccLabel(const char* id) {
+    if (!StrCmpNA_(id, "$17", 3) && id[3] >= '0' && id[3] <= '1' && id[4] >= '0' && id[4] <= '9') return 1;
+    return 0;
+}
+// under g_lock: one of its texts, kept while a screen or move batch gathers
+static int AccText(const char* id, const char* text) {
+    if (!OnAccScreen() || g_popup_open || (g_batch != BATCH_SCREEN && g_batch != BATCH_MOVE)) return 0;
+    if (!id || id[0] != '$') return 1;  // the song, numbers
+    const int n = StrId(id);
+    if (!AccLabel(id) && n < 10000) return 1;  // the title, hints
+    if (g_acc_n < 24) Copy(g_acc_id[g_acc_n], id), Copy(g_acc_text[g_acc_n], text), g_acc_n++;
+    g_quiet_at = GetTickCount64() + 300;
+    return 1;
+}
+static void AccSay(char* say, int cap, int up) {
+    // rows are drawn in screen order: moving up, the row reached is the first drawn; else the last
+    int j = -1;
+    if (up) {
+        for (int i = 1; i < g_acc_n && j < 0; i++)
+            if (AccLabel(g_acc_id[i]) && !AccLabel(g_acc_id[i - 1])) j = i;
+    } else {
+        for (int i = g_acc_n - 1; i >= 1 && j < 0; i--)
+            if (AccLabel(g_acc_id[i]) && !AccLabel(g_acc_id[i - 1])) j = i;
+    }
+    if (j >= 0) {
+        const char* item = g_acc_text[j - 1];
+        Append(say, cap, ". ", g_acc_text[j]);
+        if (lstrcmpiA(item, g_acc_text[j])) Append(say, cap, ", ", item);
+        if (j - 1 > 0 && !AccLabel(g_acc_id[0]) && lstrcmpA(g_acc_text[0], item)) Append(say, cap, ". ", g_acc_text[0]);
+    }
+    g_acc_n = 0;
+}
+
+// ---- Create Champ's ratings (CREATEBOXERRATINGS): the bars have no text, so the value is followed here. The row is the
+// one whose description ($1801 POWER .. $1808 CUTS) was drawn last; a left or right press plays "slider" (the bar
+// moved) or "error", then "leftright", as the script's AdjustRatingBar(-1 or 1) decides: in a career (career=1) the
+// bar moves within its limits while points last; otherwise it moves anywhere in 0..100, and "error" also means it
+// went past its limits. The direction is the pad's at that moment ----
+static int g_rate_row = -1, g_rate_career, g_rate_step;  // g_rate_step: the sound of a step, 1 slider, 2 error
+static char g_rate_say[64];
+
+static int OnRatingsScreen(void) { return !lstrcmpA(g_screen_id, "CREATEBOXERRATINGS"); }
+static void RateValue(char* say, int cap) {
+    int v, lo, hi;
+    char t[32];
+    if (!fn2::CreateRating(g_rate_row, &v, &lo, &hi)) return;
+    wsprintfA(t, "%d", v);
+    Append(say, cap, ". ", t);
+}
+// under g_lock, on the step's sound
+static void RateStep(int error) {
+    int v, lo, hi;
+    g_rate_say[0] = 0;
+    if (!fn2::CreateRating(g_rate_row, &v, &lo, &hi)) return;
+    const input::Pad p = input::Poll(0);
+    int amt = 0;
+    if ((p.buttons & 4) || p.lx < -12000) amt = -1;
+    if ((p.buttons & 8) || p.lx > 12000) amt = 1;
+    if (!amt) return;
+    const int nv = v + amt;
+    int moved;
+    if (g_rate_career) moved = !error;
+    else moved = nv >= 0 && nv <= 100;
+    if (moved) fn2::CreateRatingSet(g_rate_row, nv);
+    if (moved) wsprintfA(g_rate_say, "%d", nv);
+    else wsprintfA(g_rate_say, amt < 0 ? "%d, lowest" : "%d, highest", v);
+    if (moved && error) Append(g_rate_say, sizeof g_rate_say, ", ", amt < 0 ? "below its limit" : "past its limit");
+    g_rate_step = 1;
+}
+
 static void FinishBatch(char* say, int cap) {
+    if (OnRatingsScreen() && !g_popup_open && g_batch == BATCH_CHANGE && g_rate_step) {
+        Copy(say, g_rate_say);
+        for (int i = 0; i < g_items_n; i++)
+            if (g_items[i][0] >= '0' && g_items[i][0] <= '9')
+                Append(say, cap, ", ", g_items[i]);  // the points left, in a career
+        g_rate_step = 0;
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
+    const int rate_move = OnRatingsScreen() && !g_popup_open && (g_batch == BATCH_MOVE || g_batch == BATCH_SCREEN);
+    if (OnAccScreen() && !g_popup_open && (g_batch == BATCH_SCREEN || g_batch == BATCH_MOVE)) {
+        if (g_batch == BATCH_SCREEN) Copy(say, g_title);
+        AccSay(say, cap, g_batch == BATCH_MOVE && g_vdir < 0);
+        if (say[0] == '.') lstrcpynA(say, say + 2, cap);
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
+    if (OnBuildScreen() && !g_popup_open && g_batch == BATCH_SCREEN) {
+        Copy(say, g_title);
+        Append(say, cap, ". ", "Left stick left and right, muscle. Right stick left and right, fat");
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
+    if (OnHeadScreen() && !g_popup_open && (g_batch == BATCH_MOVE || g_batch == BATCH_SCREEN)) {
+        // a zone change redraws only the two help texts, kept by MenuOnText; the screen says its title first
+        if (g_batch == BATCH_SCREEN) Copy(say, g_title);
+        HeadZoneSay(say, cap);
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
     if (g_legend) {
         LegendFinish(say, cap);
         g_batch = BATCH_NONE;
@@ -779,6 +958,7 @@ static void FinishBatch(char* say, int cap) {
         case BATCH_CHANGE: FinishChange(say, cap); break;
         case BATCH_LOOSE: FinishLoose(say, cap); break;
     }
+    if (rate_move && say[0]) RateValue(say, cap);
     g_batch = BATCH_NONE;
     g_items_n = 0;
 }
@@ -1107,6 +1287,7 @@ void MenuOnCommand(const char* cmd) {
     char say[MAX_TEXT * 3];
     say[0] = 0;
     EnterCriticalSection(&g_lock);
+    if (StartsWith(cmd, "FEA_CreateBoxer_SetEdit?type=")) g_head_zone = atoi(cmd + 29);
     if (StartsWith(cmd, "FeInitScreen?screen_id=")) {
         const char* id = cmd + 23;
         const char* name = 0;
@@ -1121,6 +1302,12 @@ void MenuOnCommand(const char* cmd) {
         g_trax = !lstrcmpA(id, "EATRAX");
         g_storage = !lstrcmpA(id, "STORAGE");
         g_storage_n = g_storage_said = 0;
+        if (!lstrcmpA(id, "CREATEBOXERHEAD")) {
+            g_head_zone = 0;
+            for (int k = 0; k < 13; k++) g_head_help[k][0] = 0;
+        }
+        g_slide_changed = 0;
+        g_acc_n = 0;
         g_legend = !lstrcmpA(id, "CMSELECTLEGEND");
         if (g_legend) LegendReset();
         g_storage_intro[0] = 0;
@@ -1162,6 +1349,12 @@ void MenuOnCommand(const char* cmd) {
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=helpin")) {
         StartBatch(BATCH_LOOSE, 1500, say, sizeof(say));
         g_popup_open = 1;
+    } else if (StartsWith(cmd, "FEA_CreateBoxer_LoadRatings?career=")) {
+        g_rate_career = cmd[35] == '1';
+        g_rate_row = 0;
+    } else if (OnRatingsScreen() && !g_popup_open &&
+               (!lstrcmpA(cmd, "PlayFeSfx?id=slider") || !lstrcmpA(cmd, "PlayFeSfx?id=error"))) {
+        RateStep(!lstrcmpA(cmd, "PlayFeSfx?id=error"));
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=confirm") || !lstrcmpA(cmd, "PlayFeSfx?id=cancel")) {
         g_popup = 0;  // a popup closes when its button is pressed
     } else if (g_prep && !g_popup_open && !g_popup && !lstrcmpA(cmd, "PlayFeSfx?id=updown")) {
@@ -1224,6 +1417,20 @@ void MenuOnText(const char* id, const char* text_in) {
     EnterCriticalSection(&g_lock);
     if (digits && !lstrcmpA(text, "38")) g_vdir = -1;
     if (digits && !lstrcmpA(text, "40")) g_vdir = 1;
+    if (OnRatingsScreen() && StrId(id) >= 1801 && StrId(id) <= 1808) g_rate_row = StrId(id) - 1801;
+    if (AccText(id, text)) {
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
+    // Create Champ's head and build screens are said whole when they open (FinishBatch): the rest of what they draw
+    // then (SELECT AREA, the hints, the song) is left out, and the head's help texts are kept
+    if ((OnHeadScreen() || OnBuildScreen()) && !g_popup_open &&
+        (g_batch == BATCH_SCREEN || (OnHeadScreen() && StrId(id) >= 1601 && StrId(id) <= 1613))) {
+        if (OnHeadScreen() && StrId(id) >= 1601 && StrId(id) <= 1613) Copy(g_head_help[StrId(id) - 1601], text);
+        if (g_batch != BATCH_NONE) g_quiet_at = GetTickCount64() + 300;
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
     if (g_legend && !g_popup_open) {
         if (!digits) LegendText(id, text, GetTickCount64());
         LeaveCriticalSection(&g_lock);
@@ -1495,6 +1702,7 @@ void MenuTick(void) {
         // in a LAN fight, the other player's moves and changes on menus are theirs to hear
         if ((batch == BATCH_MOVE || batch == BATCH_CHANGE) && fn2::net::RemoteMenuPress()) say[0] = 0;
     }
+    if (!say[0] && g_batch == BATCH_NONE) SliderSay(say, sizeof say, now);
     if (g_kb_edit[0] && g_batch == BATCH_NONE) {
         lstrcpynA(say, g_kb_edit, sizeof say);  // said in place of the keys the keyboard drew when it opened
         g_kb_edit[0] = 0;

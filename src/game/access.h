@@ -107,6 +107,15 @@ void MenuOwnShown(const char* focus);  // menus.cpp shows a real menu of its own
                                        // its first draw is not read
 void MenuOnGameTitle(const char* text);
 void MenuOnGameItem(const char* text);
+// access_create.cpp -> access_menu.cpp: a Create Champ slider moved to value (0..100). which: the head screen's
+// sliders 0 left stick left/right, 1 left stick up/down, 2 right stick left/right, 3 right stick up/down; 4 muscle,
+// 5 fat (the build screen)
+void MenuSlider(int which, int value);
+namespace fn2 {
+// access_create.cpp: Create Champ's ratings as the ratings screen loaded them (row 0 POWER .. 7 CUTS), and a step
+bool CreateRating(int row, int* value, int* lo, int* hi);
+void CreateRatingSet(int row, int value);
+}  // namespace fn2
 void PostTick(void);  // access_hooks.cpp
 
 // the time of the runtime's last speech for the settings window (the add-on's fn2access_Speak), which menu reading

@@ -246,8 +246,12 @@ void TypingPad(input::Pad& pad) {
 
 // 0xDD0E0 (thiscall: the reply, a value's name, a pointer to the value): a native names a value of its reply. For
 // FE_GetAutoSaveFlag looked up as FN2_VKBKEY the value is the typed key.
+namespace fn2 {
+void CreateReplyValue(uint32_t name_va, uint32_t value_va);  // access_create.cpp: Create Champ's ratings
+}
 X86_EXTERN_FUNC(__imp__sub_000DD0E0);
 X86_FUNC(sub_000DD0E0) {
+    fn2::CreateReplyValue(kernel::R32(ctx.esp + 8), kernel::R32(ctx.esp + 12));
     if (fn2::g_fetched >= 0 && kernel::R32(ctx.esp + 8) == fn2::kIFlag) {
         kernel::W32(kernel::R32(ctx.esp + 12), uint32_t(fn2::g_fetched.exchange(-1)));
     }

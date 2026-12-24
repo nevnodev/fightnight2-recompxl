@@ -297,13 +297,52 @@ static int FindIn(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int
     return 0;
 }
 
+// the same search in the front end's string table itself, which is UTF-16 (the locale file as loaded): "<lost
+// printable characters><tail>" between two NUL characters, as ASCII (2026-12-24: Create Champ's "TE A UNIQUE FIRST
+// NAME" for "CREATE A UNIQUE ...", whose ASCII copy was nowhere)
+static int FindIn16(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, int tn, char* out, int cap, int lost) {
+    while (p < end) {
+        uint32_t va = uint32_t(p - base);
+        if (!mem::IsCommitted(va)) {
+            p = base + ((uint64_t(va) & ~0xFFFull) + 0x1000);
+            continue;
+        }
+        uint8_t* r = p;
+        uint64_t e = (uint64_t(va) & ~0xFFFull) + 0x1000;
+        while (base + e < end && mem::IsCommitted(uint32_t(e))) e += 0x1000;
+        uint8_t* rend = base + e < end ? base + e : end;
+        for (uint8_t* q = r + 2 * (lost + 1); q + 2 * tn + 1 < rend; q += 2) {
+            if (q[0] != (uint8_t)tail[0] || q[1] || q[2 * tn] || q[2 * tn + 1]) continue;
+            int k = 1;
+            while (k < tn && q[2 * k] == (uint8_t)tail[k] && !q[2 * k + 1]) k++;
+            if (k < tn) continue;
+            uint8_t* s = q - 2 * lost;
+            if (s[-2] || s[-1]) continue;
+            int ok = 1;
+            for (int j = 0; j < lost; j++)
+                if (s[2 * j] < 0x20 || s[2 * j] >= 0x7F || s[2 * j + 1]) ok = 0;
+            if (!ok) continue;
+            int n = 0;
+            while (n < cap - 1 && (s[2 * n] || s[2 * n + 1])) {
+                out[n] = s[2 * n + 1] ? '?' : (char)s[2 * n];
+                n++;
+            }
+            out[n] = 0;
+            return 1;
+        }
+        p = rend;
+    }
+    return 0;
+}
+
 // searches the guest's RAM, and its 0x80000000 mirror, for "<8 printable bytes><tail>\0" right after a NUL, other
 // than the clobbered buffer itself
 static int FindByTail(uint8_t* base, const char* tail, uint32_t skip, char* out, int cap, int lost) {
     int tn = lstrlenA(tail);
     if (tn < 3) return 0;
     return FindIn(base, base, base + 0x08000000, tail, tn, skip, out, cap, lost) ||
-           FindIn(base, base + 0x80000000u, base + 0x88000000u, tail, tn, skip, out, cap, lost);
+           FindIn(base, base + 0x80000000u, base + 0x88000000u, tail, tn, skip, out, cap, lost) ||
+           FindIn16(base, base, base + 0x08000000, tail, tn, out, cap, lost);
 }
 
 // a text read back after the call: a whole one is kept for its ID, a clobbered one is replaced
