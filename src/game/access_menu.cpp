@@ -597,7 +597,97 @@ static void FinishPicker(char* say, int cap) {
 }
 
 static char g_own_focus[MAX_TEXT];  // MenuOwnFocus
+// ---- Rebuild Legend's legend select (CMSELECTLEGEND, cmlegendselect.apt): four rows, WEIGHTCLASS, BOXER NAME, STANCE
+// and STYLE (its panel's order, no wrap), each a value beside its label. The boxer's name has no string ID and the
+// redraws of a move don't follow the usual value-then-label pairs, so this screen keeps each row's value by the kind of
+// text it is (a weight class, a stance, a style, the name) and counts the rows itself from the cursor's direction ----
+static int g_legend, g_leg_row, g_leg_spoken, g_leg_after_weight;
+static char g_leg_val[4][MAX_TEXT];
+static char g_leg_label[4][MAX_TEXT];
+static const char* const kLegLabelId[4] = {"$1307", "$5002", "$1308", "$1401"};
+static const char* const kLegLabelSay[4] = {"WEIGHTCLASS", "BOXER NAME", "STANCE", "STYLE"};
+
+static void LegendReset(void) {
+    g_leg_row = g_leg_spoken = g_leg_after_weight = 0;
+    for (int k = 0; k < 4; k++) g_leg_val[k][0] = g_leg_label[k][0] = 0;
+    g_vdir = 0;
+}
+
+static int StrId(const char* id) {  // "$1309" -> 1309, else -1
+    if (!id || id[0] != '$' || !id[1]) return -1;
+    int n = 0;
+    for (const char* p = id + 1; *p; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        n = n * 10 + (*p - '0');
+    }
+    return n;
+}
+
+static void LegendRow(char* say, int cap, int k) {
+    Append(say, cap, "", g_leg_label[k][0] ? g_leg_label[k] : kLegLabelSay[k]);
+    if (g_leg_val[k][0]) Append(say, cap, ", ", g_leg_val[k]);
+}
+
+// under g_lock: a text drawn on the screen (digits already set g_vdir)
+static void LegendText(const char* id, const char* text, ULONGLONG now) {
+    for (int k = 0; k < 4; k++)
+        if (id && !lstrcmpA(id, kLegLabelId[k])) {
+            Copy(g_leg_label[k], text);
+            g_leg_after_weight = 0;
+            return;
+        }
+    const int n = StrId(id);
+    int which = -1;
+    if (n >= 9 && n <= 16) which = 0, g_leg_after_weight = 1;  // HEAVYWEIGHT .. FEATHERWEIGHT
+    else if (n >= 1309 && n <= 1311) which = 2;
+    else if (n >= 1402 && n <= 1404) which = 3;
+    else if (!HasDollar(id) && (g_batch == BATCH_MOVE || g_batch == BATCH_CHANGE || g_leg_after_weight)) which = 1;
+    else if (HasDollar(id)) g_leg_after_weight = 0;
+    if (which >= 0) Copy(g_leg_val[which], text);
+    if (which == 1) g_leg_after_weight = 0;
+    // a change says what it changed: the boxer, his nickname and hometown, stance and style
+    if (g_batch == BATCH_CHANGE && g_items_n < MAX_BATCH && (which >= 0 || HasDollar(id))) {
+        int seen = 0;
+        for (int i = 0; i < g_items_n; i++) seen |= !lstrcmpA(g_items[i], text);
+        if (!seen) Copy(g_items[g_items_n++], text);
+    }
+    if (g_batch != BATCH_NONE) g_quiet_at = now + 300;
+}
+
+static void LegendFinish(char* say, int cap) {
+    switch (g_batch) {
+        case BATCH_SCREEN:
+            if (!g_leg_spoken) {
+                Copy(say, g_title);
+                Append(say, cap, ". ", "");
+                LegendRow(say, cap, 0);
+                g_leg_spoken = 1;
+            }
+            break;
+        case BATCH_MOVE:
+            g_leg_row += g_vdir < 0 ? -1 : 1;
+            if (g_leg_row < 0) g_leg_row = 0;
+            if (g_leg_row > 3) g_leg_row = 3;
+            LegendRow(say, cap, g_leg_row);
+            break;
+        case BATCH_CHANGE:
+            if (g_leg_val[g_leg_row][0]) Append(say, cap, "", g_leg_val[g_leg_row]);
+            for (int i = 0; i < g_items_n; i++)
+                if (lstrcmpA(g_items[i], g_leg_val[g_leg_row])) Append(say, cap, ", ", g_items[i]);
+            break;
+        case BATCH_LOOSE:
+            if (g_popup_open) FinishLoose(say, cap);
+            break;
+    }
+}
+
 static void FinishBatch(char* say, int cap) {
+    if (g_legend) {
+        LegendFinish(say, cap);
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
     if (g_picker && g_batch != BATCH_SCREEN) {
         // redraws with no key press on these screens (the corner screen redraws every frame) say nothing
         if (g_batch == BATCH_MOVE || g_batch == BATCH_CHANGE) FinishPicker(say, cap);
@@ -1031,6 +1121,8 @@ void MenuOnCommand(const char* cmd) {
         g_trax = !lstrcmpA(id, "EATRAX");
         g_storage = !lstrcmpA(id, "STORAGE");
         g_storage_n = g_storage_said = 0;
+        g_legend = !lstrcmpA(id, "CMSELECTLEGEND");
+        if (g_legend) LegendReset();
         g_storage_intro[0] = 0;
         for (int k = 0; k < (int)(sizeof kDescRows / sizeof kDescRows[0]); k++)
             if (!lstrcmpA(kDescRows[k].screen, id)) g_desc_screen = 1;
@@ -1132,6 +1224,11 @@ void MenuOnText(const char* id, const char* text_in) {
     EnterCriticalSection(&g_lock);
     if (digits && !lstrcmpA(text, "38")) g_vdir = -1;
     if (digits && !lstrcmpA(text, "40")) g_vdir = 1;
+    if (g_legend && !g_popup_open) {
+        if (!digits) LegendText(id, text, GetTickCount64());
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
     int picker = g_picker;
     if (picker == PICK_CORNER && digits) {
         // the movie draws the arrow key's code: 37 left, 39 right
