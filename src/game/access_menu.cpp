@@ -1085,6 +1085,21 @@ static char g_kb_focus[MAX_TEXT], g_kb_new[MAX_TEXT], g_kb_field[MAX_TEXT];
 // the keys the opening draws
 static int g_kb_opening;
 static char g_kb_edit[MAX_TEXT * 2];
+static char g_kb_last_field[MAX_TEXT];
+static ULONGLONG g_kb_last_field_at;
+// under g_lock: the game's keyboard said it opened (FN2_VKBOPEN). Opened a second time it draws its field first and
+// none of the keys that announce an opening ($2015): the field just drawn is the one being edited
+static void KbOpened(void) {
+    if (g_kb_edit[0] || g_kb_opening || GetTickCount64() - g_kb_last_field_at > 400) return;
+    char cur[MAX_TEXT];
+    Copy(cur, g_kb_last_field);
+    cur[lstrlenA(cur) - 1] = 0;
+    Trim(cur);
+    Copy(g_kb_field, cur);
+    wsprintfA(g_kb_edit, "Edit, %s. Type with the keyboard, or pick letters with the d-pad and A", cur[0] ? cur : "blank");
+    g_batch = BATCH_NONE;  // what the press gathered so far (the field) is the keyboard's
+    g_items_n = 0;
+}
 
 static void KeyName(const char* t, char* out, int cap) {
     static const struct {
@@ -1339,6 +1354,11 @@ void MenuOnCommand(const char* cmd) {
         LeaveCriticalSection(&g_lock);
         return;
     }
+    if (!lstrcmpA(cmd, "FN2_VKBOPEN?") && !fn2::OwnMenuUp()) {
+        EnterCriticalSection(&g_lock);
+        KbOpened();
+        LeaveCriticalSection(&g_lock);
+    }
     if (!lstrcmpA(cmd, "PlayFeSfx?id=keyboardnav")) {
         EnterCriticalSection(&g_lock);
         g_kb_at = GetTickCount64() + 250;
@@ -1557,6 +1577,11 @@ void MenuOnText(const char* id, const char* text_in) {
         g_kb_field[0] = 0;
     }
     int n_in = lstrlenA(text_in);
+    // a field drawn: noted, for an opening that draws it before its keys (the second name field, KbOpened)
+    if (!HasDollar(id) && n_in > 1 && text_in[n_in - 1] == '_' && !g_kb_edit[0]) {
+        Copy(g_kb_last_field, text_in);
+        g_kb_last_field_at = kb_now;
+    }
     if (g_kb_opening && !HasDollar(id) && n_in > 0 && text_in[n_in - 1] == '_') {
         char cur[MAX_TEXT];
         Copy(cur, text_in);

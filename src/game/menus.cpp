@@ -49,6 +49,7 @@
 #include "xdk/hle.h"
 
 namespace fn2 {
+bool KbLoadingOwn();  // the online menus are loading their own keyboard (below)
 bool OwnMenus();  // menu_layer.cpp
 std::string Screen();                           // screens.cpp
 void AchievementsEvent(const std::string& name);  // achievements.cpp
@@ -154,11 +155,14 @@ const PatchV kOptions[] = {
 // k = callGF("FN2_VKBKEY").iFlag (constants 0x03 'Using gapi' and 0x0F 'pair: ', debug traces, renamed), and call
 // realKblocalEventHandler(k, 254, k): 0 does nothing, 13 done, 8 back, 27 escape, else the character's key. Then the
 // event is handled as before.
-// init() (0x5149) ends with _root.gVKB.initVirKB(), a call on nothing in this game (the screens that type give the
-// keyboard the pad's event handler themselves); it becomes m_refGblKeyEvent = gEH (constants 0x2D and 0x124), so the
-// keyboard the online menus load (menus.cpp KbTick) has the pad too.
-const PatchV kVirKB[] = {
+// init() (0x5149) ends with _root.gVKB.initVirKB(); in the copy the online menus load (menus.cpp KbTick) it becomes
+// m_refGblKeyEvent = gEH (constants 0x2D and 0x124), so that keyboard has the pad. Only there (KbLoadingOwn, as the
+// file is unpacked for that load): the game's own keyboard given gEH this way restored it on closing, and the next A
+// on a name field opened nothing (Create Champ's last name after the first, NevEd 2026-12-24).
+const PatchV kVirKBPad[] = {
     {0x519b, {0x59, 0xae, 0xe6, 0xaf, 0xf3, 0xb2, 0xf4}, {0xa2, 0x2d, 0xa3, 0x24, 0x01, 0x1c, 0x1d}},
+};
+const PatchV kVirKB[] = {
     {0x3655, {0xa2, 0x60, 0x26}, {0x59, 0xb0, 0x60}},
     {0x4f24,
      {0xae, 0xf5, 0xb5, 0xfe, 0x49, 0x12, 0x9d, 0x00, 0x0e, 0x00, 0x00, 0x00, 0xae,
@@ -340,6 +344,9 @@ void Edit(uint32_t big, uint32_t size) {
         if (name == "gamemodes.apt") gm = big + off, gm_size = len;
         if (name == "stdVirKB.const") vkb_cst = big + off, vkb_cst_size = len;
     }
+    // the pad's handler only in the copy the online menus load (KbLoadingOwn): the game's own keyboard, loaded on its
+    // own, keeps none (see kVirKBPad)
+    if (vkb && vkb_size == 27313 && fn2::KbLoadingOwn()) ApplyV(vkb, kVirKBPad, 1, "the online menus' keyboard");
     if (vkb && vkb_size == 27313 && vkb_cst && ApplyV(vkb, kVirKB, std::size(kVirKB), "the on-screen keyboard")) {
         ReplaceText(vkb_cst, vkb_cst_size, "SETTING PNLKEYS TO ORIGINAL Y POS\n", "callGF2");
         ReplaceText(vkb_cst, vkb_cst_size, "callGF2 is deprecated!!!!!!!", "FN2_VKBCLOSE");
@@ -1605,6 +1612,7 @@ void ShowPw() {
     g_dirty = true, g_typed = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 }
 }  // namespace
+bool KbLoadingOwn() { return g_kb == Kb::Loading || g_kb == Kb::Want; }
 
 // each poll of controller 1 (src/common/test_pad.cpp, through PcSettingsKey). While an entry popup is up the d-pad
 // and the left stick type instead of moving the highlight (A is then always OK, B CANCEL), and with the keyboard in
