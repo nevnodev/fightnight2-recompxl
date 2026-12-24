@@ -786,12 +786,21 @@ std::vector<Wanted> AllSongs() {
         std::mt19937 pick(seed);
         std::shuffle(all.begin(), all.end(), pick);
     }
-    if (!own.empty())
-        for (Song& s : FindSongs(own)) {
+    if (!own.empty()) {
+        // the player's own in an order of this run's (they play only at random, and the places a song takes, the
+        // first the menus start on, are by this order): shuffled once a run, the same for every refresh
+        std::vector<Song> mine = FindSongs(own);
+        static const uint32_t run_seed = uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^
+                                         uint32_t(std::random_device{}());
+        std::sort(mine.begin(), mine.end(), [](const Song& a, const Song& b) { return Lower(a.name) < Lower(b.name); });
+        std::mt19937 pick(run_seed);
+        std::shuffle(mine.begin(), mine.end(), pick);
+        for (Song& s : mine) {
             bool taken = false;
             for (const Wanted& w : all) taken |= Lower(w.song.name) == Lower(s.name);
             if (!taken) all.push_back({std::move(s), false, true});
         }
+    }
     const std::vector<std::string> off = SwitchedOff();
     for (Wanted& w : all)
         w.on = std::find(off.begin(), off.end(), Lower(w.song.name)) == off.end();
@@ -1125,6 +1134,27 @@ X86_EXTERN_FUNC(__imp__sub_0017E610);
 X86_FUNC(sub_0017E6F0) {
     if (fn2::custom_tracks) __imp__sub_0017E610(ctx, base);
     else __imp__sub_0017E6F0(ctx, base);
+}
+
+// the menus' music started on the place at the manager's +4 (0x17F470, thiscall): the first start of a run is on place
+// 0 (the manager is made with +4 0), so with custom tracks on a place is picked at random first, as later ones are
+X86_EXTERN_FUNC(__imp__sub_0017F470);
+X86_FUNC(sub_0017F470) {
+    static bool started = false;
+    if (!started && fn2::custom_tracks) {
+        // (the game's own random pick, 0x17E610, starts from the same seed each run): one of the places switched on
+        // (the profile's EA TRAX bits, 0x1659B0 +0x24 bit 3 + place), by the host's randomness
+        const uint32_t ecx = ctx.ecx, eax = ctx.eax;
+        const uint32_t bits = kernel::R32(kernel::CallGuest(ctx, 0x1659B0, {}) + 0x24);
+        ctx.ecx = ecx, ctx.eax = eax;
+        int on[9], n = 0;
+        for (int i = 0; i < 9; i++)
+            if (bits >> (3 + i) & 1) on[n++] = i;
+        if (n) kernel::W32(ecx + 4, uint32_t(on[std::random_device{}() % uint32_t(n)]));
+        LOGR("custom tracks: the menus' music starts on place %d", int(kernel::R32(ecx + 4)));
+    }
+    started = true;
+    __imp__sub_0017F470(ctx, base);
 }
 
 // the music pool's size, made bigger for long loading loops (above)
