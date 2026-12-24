@@ -9,8 +9,8 @@
 // The chip's reverb is built here from the public description of the PS1/PS2 sound processor's reverb (the
 // "psx-spx" documents: same-side and cross-side reflections through one IIR, four combs, two all-pass filters, run at
 // half the output rate), with Studio Large's registers. It is linear, so it is rendered once as an impulse response
-// and played through the sdk's convolution (xdk/conv_reverb.h), at the level the game sets for the venue, as the
-// Arena reverb setting has it. Nothing is read from disk.
+// and played through the sdk's convolution (xdk/conv_reverb.h) at the PS2's own level (its effect volume, not the
+// Xbox venue's), times the Arena reverb setting. Nothing is read from disk.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -88,6 +88,8 @@ private:
 };
 
 std::vector<float> g_ir;  // Studio Large's response, 48 kHz stereo, made once
+float g_gain = -1;        // its level as the PS2 plays it (the convolution takes the response at an energy of 1)
+constexpr double kEffectVolume = 0x1333 / 32768.0;  // the effect volume the PS2 game sets (EVOL), the same everywhere
 bool g_made = false;
 std::mutex g_lock;
 
@@ -120,8 +122,13 @@ void Make() {
     size_t end = ir.size();
     while (end > 2 && std::fabs(ir[end - 1]) < peak * 1e-4f && std::fabs(ir[end - 2]) < peak * 1e-4f) end -= 2;
     ir.resize(end);
+    // the PS2's level: the response as the chip makes it, at the game's effect volume (the louder side's energy, as
+    // the convolution scales each side to 1)
+    double e[2] = {0, 0};
+    for (size_t i = 0; i + 1 < ir.size(); i += 2) e[0] += double(ir[i]) * ir[i], e[1] += double(ir[i + 1]) * ir[i + 1];
+    g_gain = float(kEffectVolume * std::sqrt(std::max(e[0], e[1])));
     g_ir = std::move(ir);
-    LOGR("ps2 reverb: Studio Large, %.2f s", g_ir.size() / 2 / 48000.0);
+    LOGR("ps2 reverb: Studio Large, %.2f s, level %.3f", g_ir.size() / 2 / 48000.0, g_gain);
 }
 
 }  // namespace
@@ -135,6 +142,12 @@ uint32_t ReverbIr(const float** lr, uint32_t* frames) {
     *lr = g_ir.data();
     *frames = uint32_t(g_ir.size() / 2);
     return 1;
+}
+
+// GameInfo::reverb_ir_gain: the PS2's own level for its response (the Xbox venue's Room is left out)
+float ReverbIrGain() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    return reverb_sound ? g_gain : -1.0f;
 }
 
 }  // namespace fn2

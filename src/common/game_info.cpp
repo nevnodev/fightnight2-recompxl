@@ -50,6 +50,7 @@ float ConsoleReverbLevel() {
 extern uint32_t reverb_sound;  // ps2_reverb.cpp
 extern const char* const kReverbSoundChoices[];
 uint32_t ReverbIr(const float** lr, uint32_t* frames);
+float ReverbIrGain();
 extern bool punch_keys;                                  // punch_input.cpp
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
@@ -237,6 +238,7 @@ const app::GameInfo app::kGame = {
     .reverb_send = 11,  // EA's DSP image reads FXSEND_0 for its I3DL2 reverb: punches, crowd and venue sounds send there
     .reverb_level = fn2::ConsoleReverbLevel,  // the console_reverb setting
     .reverb_ir = fn2::ReverbIr,               // the reverb_sound setting (ps2_reverb.cpp)
+    .reverb_ir_gain = fn2::ReverbIrGain,      // the PS2's own level for it
     .squeeze_screen_programs = true,      // the 2D drawn by flat matrix programs (the fight's HUD, APT) kept 16:9 on a wider frame
     .edge_halves = true,                  // the knockdown vignette, drawn in halves from each edge to the middle, spans the frame
     .sharpen_2d = true,                   // the menus' TTF text, the HUD and the button pictures redrawn sharp (Settings::sharp_2d)
