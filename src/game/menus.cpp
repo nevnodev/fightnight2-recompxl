@@ -445,7 +445,7 @@ namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
                  JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
-                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk };
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk, DiscardAsk };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
 enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page,
                  CheckOtp };
@@ -1714,7 +1714,7 @@ void LanButton(int button) {
     if (g_menu_shown && IsReal(g_up)) {  // a real menu: A on a row (which one: the next tick), else back
         g_back = false;
         if (button == 0) g_pick = true, g_next = Pop::None;
-        else if (g_up == Pop::ServerSet && SwitchesChanged()) g_back_sfx = true, g_next = SaveSwitches();
+        else if (g_up == Pop::ServerSet) g_next = Pop::DiscardAsk;  // B: asked first, as the game's settings screens do
         else if (g_up == Pop::Online) g_next = Pop::LeaveAsk;  // leaving the server: asked first
         else if (g_back_sfx = true, (g_next = Back()) == Pop::None) g_close = true;  // back to the title's own rows: at the next tick
         return;
@@ -2037,6 +2037,16 @@ void LanButton(int button) {
         break;
     case Pop::PageAsk:
         g_next = button == 0 && g_page_pick < g_page_rows.size() ? AskPage(g_page_rows[g_page_pick].arg, "yes") : Pop::Page;
+        break;
+    case Pop::DiscardAsk:  // B on SERVER SETTINGS: yes drops what changed and goes back, no stays
+        if (button == 0) {
+            g_set_rollback = g_set_classic = g_set_tracks = g_set_order = -1;
+            g_back_sfx = true;
+            if (!g_trail.empty() && g_trail.back() == Pop::ServerSet) g_trail.pop_back();
+            g_next = g_trail.empty() ? Pop::None : g_trail.back();
+        } else {
+            g_next = Pop::ServerSet;
+        }
         break;
     case Pop::LeaveAsk:
         if (button == 0) {  // left: what the server gave is put back to the player's own, then the menu before it
@@ -2457,6 +2467,9 @@ bool LanPopup() {
     case Pop::UpdateAsk:
         title = "UPDATE", text = g_update_text, b0 = "UPDATE", b1 = "NOT NOW";
         break;
+    case Pop::DiscardAsk:  // as the game's settings screens ask on B (settings.apt: gStdPopup, yes: _abandonSave)
+        title = "SERVER SETTINGS", text = "UNSAVED CHANGES WILL BE LOST. CONTINUE?", b0 = "YES", b1 = "NO";
+        break;
     case Pop::LeaveAsk:
         title = "ONLINE";
         text = "LEAVE " + (g_server_name.empty() ? std::string("THE SERVER") : Upper(g_server_name)) +
@@ -2578,8 +2591,13 @@ void LanPopupTick(X86Context& ctx) {
     if (g_pick.exchange(false)) {  // A on a real menu's row
         const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
         g_menu_row[g_up] = row;
-        if (g_up == Pop::ServerSet && size_t(row) < g_menu_rows.size() && IsSwitch(g_menu_rows[size_t(row)].act))
-            return SwitchMoved(ctx, row, 1);  // A on a switch: as right
+        // A on a switch saves what changed and goes back, as the game's settings screens (settings.apt: ADVANCE
+        // saves, then the screen before); its typed rows (name, welcome) open their entry
+        if (g_up == Pop::ServerSet && size_t(row) < g_menu_rows.size() && IsSwitch(g_menu_rows[size_t(row)].act)) {
+            if (SwitchesChanged()) return Present(ctx, SaveSwitches());
+            const Pop to = Back();
+            return Present(ctx, to);
+        }
         return Present(ctx, MenuPick(row));
     }
     if (lr && g_menu_shown && g_up == Pop::ServerSet) {
