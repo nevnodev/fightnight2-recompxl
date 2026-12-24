@@ -90,9 +90,9 @@ private:
 std::vector<float> g_ir;  // Studio Large's response, 48 kHz stereo, made once
 float g_gain = -1;        // its level as the PS2 plays it (the convolution takes the response at an energy of 1)
 constexpr double kEffectVolume = 0x1333 / 32768.0;  // the effect volume the PS2 game sets (EVOL), the same everywhere
-// 6 dB under it, by ear (NevEd, 2026-12-24): the Xbox game sends its sounds to the reverb hotter than the PS2 fed its
+// 9 dB under it, by ear against PCSX2 (NevEd, 2026-12-24): the Xbox game sends its sounds to the reverb hotter than the PS2 fed its
 // chip, so at the chip's own volume it came out stronger than the PS2 sounds
-constexpr double kByEar = 0.5;
+constexpr double kByEar = 0.354813;  // -9 dB
 bool g_made = false;
 std::mutex g_lock;
 
