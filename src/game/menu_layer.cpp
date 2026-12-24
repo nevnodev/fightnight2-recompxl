@@ -41,6 +41,7 @@ bool HoverPointer(float& u, float& v, bool& moved);      // menu_hover.cpp
 uint32_t AptObject(X86Context& ctx, const char* path);  // menu_hover.cpp
 std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args);  // menus.cpp
 bool TitleIdle();                                        // menus.cpp: no popup or online menu of ours up
+bool TitleOwnMenuUp();                                   // menus.cpp: an online menu of ours up (NETPLAY ...)
 void TitleNetplay(X86Context& ctx);                      // menus.cpp: the NETPLAY menu
 void TitleQuit(X86Context& ctx);                         // menus.cpp: the quit question
 namespace net {
@@ -226,11 +227,16 @@ void MenuLayerStep(X86Context& ctx) {
     if (!OwnMenus()) return;
     const bool title = Screen() == "MAINMENU" && !InFight() && !net::On();
     if (!title) g_left = -1;
+    // back from another screen (or from NETPLAY's menus) the title starts on PLAY NOW, as the game's own title does
+    // (its initGUI selects menuItem0 each time); a popup over it (the quit question, help) keeps the row
+    static bool fresh = true;
+    if (!title || TitleOwnMenuUp()) fresh = true;
     if (g_left >= 0 && ++g_left > 600) g_left = -1;  // the screen never changed (a row that leads nowhere): back
     const bool want = title && g_left < 0 && TitleIdle();
     if (want != g_on) {
         if (want) {
             g_moves = 0, g_press = false, g_point = -1;
+            if (fresh) g_sel = 0, fresh = false;
             g_shown_ms = NowMs();
             // said at once, on a new visit too (the reader's own gathering of the title's texts waits for the screen's
             // animations to end, seconds later): what it was gathering is dropped

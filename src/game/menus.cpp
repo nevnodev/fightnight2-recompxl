@@ -554,8 +554,11 @@ std::atomic<bool> g_pick{false};         // A on one of our rows: which one, ask
 std::vector<Row> g_menu_rows;
 constexpr size_t kMenuMax = 6;           // the rows the title menu draws (its tapes)
 size_t g_servers_view = 0, g_fights_view = 0, g_players_view = 0;  // the first item a list's page shows
-std::map<Pop, int> g_menu_row;           // the row last picked on each menu: highlighted again on the way back
+std::map<Pop, int> g_menu_row;           // the row last on each menu: kept while that menu is shown again (a switch's
+                                         // new value, a popup closed over it); a menu opened or gone back to starts
+                                         // on its first row, as the game's own screens do (their init selects menuItem0)
 std::string g_menu_title;
+Pop g_last_real = Pop::None;             // the real menu shown last (a popup over it leaves it; the title's rows clear it)
 std::atomic<bool> g_popup_b{false};  // B on a question popup (the popup takes none of its own once A opened it)
 std::atomic<bool> g_swallow{false};  // the game's own B came after ours: its goPlayOnline is for nothing
 std::chrono::steady_clock::time_point g_backed;  // when B last went back from the tick: the popup's own B after it is the same press
@@ -1182,7 +1185,8 @@ void Present(X86Context& ctx, Pop p) {
         const bool again = std::find(g_trail.begin(), g_trail.end(), p) != g_trail.end();  // back to it, or a new page
         std::string say = MenuRows(p);
         if (again && p == Pop::Online) say.clear();  // signed in: said once
-        const size_t row = again && size_t(g_menu_row[p]) < g_menu_rows.size() ? size_t(g_menu_row[p]) : 0;
+        const size_t row = again && p == g_last_real && size_t(g_menu_row[p]) < g_menu_rows.size() ? size_t(g_menu_row[p]) : 0;
+        g_last_real = p;
         g_up = p;
         Track(p);
         g_entry_up = false;
@@ -1200,6 +1204,7 @@ void Present(X86Context& ctx, Pop p) {
             AskAS(ctx, "initGUI", "_root.gMainScreen", {});
         }
         g_menu_shown = g_rows_hidden = false;
+        g_last_real = Pop::None;
     } else if (g_menu_shown) {  // a popup over our menu: its rows hidden, not the title's put back (read with the popup)
         g_menu_shown = false;
         g_rows_hidden = true;
@@ -2527,6 +2532,7 @@ std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::in
 bool TitleIdle() {
     return g_up == Pop::None && !g_menu_shown && !g_rows_hidden && !g_netplay_open && g_present == Pop::None && g_press_b == 0;
 }
+bool TitleOwnMenuUp() { return g_menu_shown || g_netplay_open; }  // an online menu of ours over the title
 void TitleNetplay(X86Context& ctx) {
     g_netplay_open = true;
     AskAS(ctx, "goPlayOnline", "_root.gMainScreen", {});
