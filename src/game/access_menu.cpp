@@ -717,7 +717,7 @@ static void FinishBatch(char* say, int cap) {
             if (g_trax) {
                 // the song rotation row, drawn as value then label, is highlighted when the screen opens
                 for (int i = 1; i < g_scr_ids_n; i++)
-                    if (!lstrcmpA(g_scr_id[i], "$9800")) {
+                    if (!lstrcmpA(g_scr_id[i], "$9800") || !lstrcmpA(g_scr_id[i], "$FN2CT")) {  // ours: CUSTOM TRACKS
                         Copy(say, g_title);
                         Append(say, cap, ". ", g_scr_text[i]);
                         Append(say, cap, ", ", g_scr_text[i - 1]);

@@ -20,7 +20,7 @@
 // FEA_SaveTrax (0xC8EF0) "szSettings=<playstyle>,<status 0>,...". FEA_LoadTrax adds each value with 0xC9280 (a
 // number) or 0x9E9D0 (a bool), thiscall on an entry {+4 the key, +8 the track's index or -1} with a pointer to the
 // value, and names each song with 0x17EB50 (the now-playing names, custom_tracks.cpp). In our mode: the top row is
-// CUSTOM TRACKS OFF / ON (eatrax.const items 106, 115, 116 pointed at our texts as the file is unpacked), then THE
+// CUSTOM TRACKS OFF / ON (eatrax.const items 106, 115, 116 pointed at $FN2CT, $FN2OFF, $FN2ON as the file is unpacked), then THE
 // GAME'S OWN SONGS (off: custom songs only), the player's own songs (up to seven), CLASSIC LOADING SCREENS. Saving
 // sets those and skips the game's save; X (FEA_PlayTrax, a song's preview) does nothing.
 #include <algorithm>
@@ -237,9 +237,11 @@ void CustomTracksScreens(uint32_t big, uint32_t size) {
             if (trax_apt) ThreeStyles(trax_apt);
             return;
         }
-        Point(trax, 106, "CUSTOM TRACKS");
-        Point(trax, 115, "OFF");
-        Point(trax, 116, "ON");
+        // text IDs, as the game's own, so the screen reader finds the row (access_menu.cpp): CUSTOM TRACKS (menus.cpp
+        // PopupTextSet), then its OFF and ON (IDs of their own: the rows' $2 and $1 are counted once by the reader)
+        Point(trax, 106, "$FN2CT");
+        Point(trax, 115, "$FN2OFF");
+        Point(trax, 116, "$FN2ON");
     }
 }
 
