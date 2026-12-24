@@ -373,6 +373,17 @@ static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown,
         lstrcpynA(shown, found, cap);
         return;
     }
+    // or a start known from the screens (Create Champ, NevEd's log 2026-12-24): "<ALLO>WS YOU TO ..." on the physique
+    // screen, "<CHOO>SE YOUR BOXER'S ..." on the hair screen
+    static const char* const kStarts[][2] = {{"WS YOU ", "ALLOWS YOU "}, {"SE YOUR ", "CHOOSE YOUR "}};
+    for (const auto& k : kStarts)
+        if (lost == 4 && !strncmp(shown + lost, k[0], strlen(k[0]))) {
+            lstrcpynA(found, k[1], sizeof found);
+            lstrcatA(found, shown + lost + strlen(k[0]));
+            KeepFixed(id, found);
+            lstrcpynA(shown, found, cap);
+            return;
+        }
     int i = lost;
     while (shown[i] == ' ') i++;
     char rest[1024];

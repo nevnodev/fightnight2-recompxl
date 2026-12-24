@@ -432,9 +432,12 @@ static int SeenBefore(int i) {
 
 static void FinishChange(char* say, int cap) {
     // on Create Champ's screens the first text drawn is the new value, said even when it was on the screen before
-    // (the stance back to ORTHODOX, drawn when the screen opened, came out as its description alone)
+    // (the stance back to ORTHODOX, drawn when the screen opened, came out as its description alone), and so is its
+    // description, a sentence (STYLE back to BALANCED came out without it: drawn when the screen opened, it was taken
+    // for a label)
     for (int i = 0; i < g_items_n; i++)
-        if ((i == 0 && g_desc_screen) || (!IsLabel(g_items[i]) && !SeenBefore(i))) Append(say, cap, ", ", g_items[i]);
+        if ((i == 0 && g_desc_screen) || (!SeenBefore(i) && (!IsLabel(g_items[i]) || (g_desc_screen && lstrlenA(g_items[i]) > 24))))
+            Append(say, cap, ", ", g_items[i]);
     // a lone redraw is the new value even when the same text is drawn elsewhere on the screen (EA Trax's ON)
     if (!say[0] && g_items_n == 1) Append(say, cap, "", g_items[0]);
 }
@@ -821,29 +824,44 @@ static void RateValue(char* say, int cap) {
     wsprintfA(t, "%d", v);
     Append(say, cap, ". ", t);
 }
-// under g_lock, on the step's sound
+// under g_lock, on the step's sound: noted, and worked out when the press's texts are in (RateResolve). Its direction
+// is the arrow's key code the screen draws right after a new press ("37" left, "39" right); a held arrow's repeats
+// draw none and keep the last direction. The pad read at the sound was wrong for a quick tap (NevEd's log,
+// 2026-12-24: "51" said for 49)
+static int g_rate_error, g_rate_key, g_rate_dir = 1;
+static void RateResolve(void);
 static void RateStep(int error) {
+    if (g_rate_step) RateResolve();  // two steps in one press's texts: the first counted too
+    g_rate_say[0] = 0;
+    g_rate_error = error;
+    g_rate_key = 0;
+    g_rate_step = 1;
+}
+static void RateResolve(void) {
     int v, lo, hi;
     g_rate_say[0] = 0;
     if (!fn2::CreateRating(g_rate_row, &v, &lo, &hi)) return;
-    const input::Pad p = input::Poll(0);
-    int amt = 0;
-    if ((p.buttons & 4) || p.lx < -12000) amt = -1;
-    if ((p.buttons & 8) || p.lx > 12000) amt = 1;
-    if (!amt) return;
+    int amt = g_rate_key;
+    if (!amt) {
+        const input::Pad p = input::Poll(0);
+        if ((p.buttons & 4) || p.lx < -12000) amt = -1;
+        if ((p.buttons & 8) || p.lx > 12000) amt = 1;
+    }
+    if (!amt) amt = g_rate_dir;
+    g_rate_dir = amt;
     const int nv = v + amt;
     int moved;
-    if (g_rate_career) moved = !error;
-    else moved = nv >= 0 && nv <= 100;
+    if (g_rate_career) moved = !g_rate_error;  // a career's bar stays within its limits and the points
+    else moved = nv >= 0 && nv <= 100;  // otherwise it moves anywhere; "error" says it is outside the limit marks
     if (moved) fn2::CreateRatingSet(g_rate_row, nv);
     if (moved) wsprintfA(g_rate_say, "%d", nv);
     else wsprintfA(g_rate_say, amt < 0 ? "%d, lowest" : "%d, highest", v);
-    if (moved && error) Append(g_rate_say, sizeof g_rate_say, ", ", amt < 0 ? "below its limit" : "past its limit");
-    g_rate_step = 1;
+    if (moved && g_rate_error) Append(g_rate_say, sizeof g_rate_say, ", ", amt < 0 ? "under the limit mark" : "over the limit mark");
 }
 
 static void FinishBatch(char* say, int cap) {
     if (OnRatingsScreen() && !g_popup_open && g_batch == BATCH_CHANGE && g_rate_step) {
+        RateResolve();
         Copy(say, g_rate_say);
         for (int i = 0; i < g_items_n; i++)
             if (g_items[i][0] >= '0' && g_items[i][0] <= '9')
@@ -1507,6 +1525,8 @@ void MenuOnText(const char* id, const char* text_in) {
     EnterCriticalSection(&g_lock);
     if (digits && !lstrcmpA(text, "38")) g_vdir = -1;
     if (digits && !lstrcmpA(text, "40")) g_vdir = 1;
+    if (digits && g_rate_step && !lstrcmpA(text, "37")) g_rate_key = -1;
+    if (digits && g_rate_step && !lstrcmpA(text, "39")) g_rate_key = 1;
     if (OnRatingsScreen() && StrId(id) >= 1801 && StrId(id) <= 1808) g_rate_row = StrId(id) - 1801;
     if (!lstrcmpA(g_screen_id, "QUICKTRAINING") && StrId(id) > 2250 && StrId(id) < 2270 && StrId(id) % 10) {
         g_qt_row = StrId(id) > 2260;
