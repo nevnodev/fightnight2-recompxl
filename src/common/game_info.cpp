@@ -199,9 +199,8 @@ const app::GameInfo app::kGame = {
          "The reverb the game puts on punches, the crowd and the other fight sounds, set for each venue, as the "
          "console's sound chip played it.", fn2::kConsoleReverbChoices},
         {"reverb_sound", nullptr, &fn2::reverb_sound, "Arena reverb sound",
-         "Whose reverb: the Xbox's, or one of the PS2 sound chip's modes, played from recordings of it (the free "
-         "\"PS2 Reverb\" impulse responses by SoundFontGuy, SFG_PS2_*.wav, in a \"ps2 reverb\" folder beside the "
-         "game; see the readme). Its level is the Arena reverb setting's.", fn2::kReverbSoundChoices},
+         "Whose reverb: the Xbox's, or the PS2's, the same \"Studio Large\" reverb its sound chip played in every "
+         "venue, built in. Its level is the Arena reverb setting's.", fn2::kReverbSoundChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
