@@ -111,6 +111,9 @@ void MenuOnGameItem(const char* text);
 // sliders 0 left stick left/right, 1 left stick up/down, 2 right stick left/right, 3 right stick up/down; 4 muscle,
 // 5 fat (the build screen)
 void MenuSlider(int which, int value);
+// access_menu.cpp: a text whose first lost bytes were overwritten, rebuilt from a label on the screen that ends with
+// the text's start; 1 if one did
+int MenuRepairByLabel(const char* rest, int lost, char* out, int cap);
 namespace fn2 {
 // access_create.cpp: Create Champ's ratings as the ratings screen loaded them (row 0 POWER .. 7 CUTS), and a step
 bool CreateRating(int row, int* value, int* lo, int* hi);

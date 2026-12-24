@@ -311,7 +311,7 @@ static int FindIn16(uint8_t* base, uint8_t* p, uint8_t* end, const char* tail, i
         uint64_t e = (uint64_t(va) & ~0xFFFull) + 0x1000;
         while (base + e < end && mem::IsCommitted(uint32_t(e))) e += 0x1000;
         uint8_t* rend = base + e < end ? base + e : end;
-        for (uint8_t* q = r + 2 * (lost + 1); q + 2 * tn + 1 < rend; q += 2) {
+        for (uint8_t* q = r + 2 * (lost + 1); q + 2 * tn + 1 < rend; q++) {  // any alignment
             if (q[0] != (uint8_t)tail[0] || q[1] || q[2 * tn] || q[2 * tn + 1]) continue;
             int k = 1;
             while (k < tn && q[2 * k] == (uint8_t)tail[k] && !q[2 * k + 1]) k++;
@@ -366,7 +366,13 @@ static void RepairText(uint8_t* base, uint32_t obj, const char* id, char* shown,
         lstrcpynA(shown, found, cap);
         return;
     }
-    // not found: say the intact part only
+    // not found: a description that starts with its row's label ("FOCUS TRAINING WILL ..." under FOCUS TRAINING) gets
+    // its lost start back from the label; else the intact part only
+    if (MenuRepairByLabel(shown + lost, lost, found, sizeof found)) {
+        KeepFixed(id, found);
+        lstrcpynA(shown, found, cap);
+        return;
+    }
     int i = lost;
     while (shown[i] == ' ') i++;
     char rest[1024];

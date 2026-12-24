@@ -86,7 +86,11 @@ static const struct {
     // career schedule: turning pro shows its purse two columns after the label ("--", "$10,000")
     {"CMSCHEDULE", "$4652", "$4651", 2},
     {"CMSCHEDULE", "$4654", "$4622", 0},
-    // ratings: the level is a bar; only the points left are text
+    // career: training options before a fight
+    {"TRAINOPTS", "$2150", "$2110", 0},
+    {"TRAINOPTS", "$2155", "$2115", 0},
+    {"TRAINOPTS", "$2160", "$2120", 0},
+    // ratings: the level is a bar (its number is followed by RateStep); the points left are text
     {"CREATEBOXERRATINGS", "$1801", "$1813", 0},
     {"CREATEBOXERRATINGS", "$1802", "$1814", 0},
     {"CREATEBOXERRATINGS", "$1803", "$1815", 0},
@@ -291,6 +295,16 @@ static int IsRowLabel(const char* text) {
 
 // "LABEL, VALUE. DESCRIPTION", leaving out a description that starts with the label ("POWER:HOW HARD ...")
 static void SayDescRow(char* say, int cap, const char* label, const char* value, const char* desc) {
+    // a description whose start was lost before its label was drawn ("S TRAINING WILL ..." under FOCUS TRAINING)
+    char fixed[MAX_TEXT];
+    const int ln = lstrlenA(label);
+    for (int lost = 1; desc && lost <= 8 && lost + 3 <= ln; lost++)
+        if (StartsWith(desc, label + lost) && (!desc[ln - lost] || desc[ln - lost] == ' ')) {
+            lstrcpynA(fixed, label, lost + 1);
+            lstrcpynA(fixed + lost, desc, sizeof fixed - lost);
+            desc = fixed;
+            break;
+        }
     if (desc && StartsWith(desc, label)) {
         Append(say, cap, "", desc);
         return;
@@ -797,6 +811,8 @@ static void AccSay(char* say, int cap, int up) {
 static int g_rate_row = -1, g_rate_career, g_rate_step;  // g_rate_step: the sound of a step, 1 slider, 2 error
 static char g_rate_say[64];
 
+static int g_qt_row;  // quick training: the row whose description was drawn last, 0 FOCUS, 1 INTENSITY
+static char g_qt_desc[MAX_TEXT];
 static int OnRatingsScreen(void) { return !lstrcmpA(g_screen_id, "CREATEBOXERRATINGS"); }
 static void RateValue(char* say, int cap) {
     int v, lo, hi;
@@ -833,6 +849,35 @@ static void FinishBatch(char* say, int cap) {
             if (g_items[i][0] >= '0' && g_items[i][0] <= '9')
                 Append(say, cap, ", ", g_items[i]);  // the points left, in a career
         g_rate_step = 0;
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
+    if (!lstrcmpA(g_screen_id, "QUICKTRAINING") && !g_popup_open && g_batch == BATCH_MOVE && g_qt_desc[0]) {
+        // a move draws the description of the row reached, then both rows' values (labelled by MenuOnText)
+        const char* row = g_qt_row ? "INTENSITY, " : "FOCUS, ";
+        for (int i = 0; i < g_items_n; i++)
+            if (StartsWith(g_items[i], row)) Copy(say, g_items[i]);
+        Append(say, cap, ". ", g_qt_desc);
+        g_qt_desc[0] = 0;
+        g_batch = BATCH_NONE;
+        g_items_n = 0;
+        return;
+    }
+    if (!lstrcmpA(g_screen_id, "QUICKTRAINING") && !g_popup_open && g_batch == BATCH_SCREEN) {
+        // the cursor starts on INTENSITY: its value and description, then the focus
+        const char *inten = 0, *desc = 0, *focus = 0;
+        for (int i = 0; i < g_scr_ids_n; i++) {
+            const int n = StrId(g_scr_id[i]);
+            if (n > 2230 && n < 2240) inten = g_scr_text[i];
+            if (n > 2260 && n < 2270) desc = g_scr_text[i];
+            if (n > 2220 && n < 2230) focus = g_scr_text[i];
+        }
+        Copy(say, g_title);
+        if (inten) Append(say, cap, ". ", inten);
+        if (desc) Append(say, cap, ". ", desc);
+        if (focus) Append(say, cap, ". ", focus);
+        g_screen_spoken = 1;
         g_batch = BATCH_NONE;
         g_items_n = 0;
         return;
@@ -969,6 +1014,23 @@ static void StartBatch(int kind, ULONGLONG wait, char* say, int cap) {
     g_items_n = 0;
     g_give_up = GetTickCount64() + wait;
     g_quiet_at = 0;
+}
+
+int MenuRepairByLabel(const char* rest, int lost, char* out, int cap) {
+    EnterCriticalSection(&g_lock);
+    int ok = 0;
+    for (int i = 0; i < g_labels_n && !ok; i++) {
+        const char* l = g_labels[i];
+        const int n = lstrlenA(l);
+        if (n < lost + 3 || !StartsWith(rest, l + lost)) continue;
+        const char c = rest[n - lost];
+        if (c && c != ' ' && c != ',' && c != '.') continue;  // the label is whole words of the text
+        lstrcpynA(out, l, lost + 1 < cap ? lost + 1 : cap);
+        lstrcpynA(out + lstrlenA(out), rest, cap - lstrlenA(out));
+        ok = 1;
+    }
+    LeaveCriticalSection(&g_lock);
+    return ok;
 }
 
 void MenuInit(void) { InitializeCriticalSection(&g_lock); }
@@ -1349,6 +1411,7 @@ void MenuOnCommand(const char* cmd) {
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=helpin")) {
         StartBatch(BATCH_LOOSE, 1500, say, sizeof(say));
         g_popup_open = 1;
+        g_last_loose[0] = 0;  // a popup opened again is read again (the schedule's "FIGHT HUGO GARCIA?" after NO)
     } else if (StartsWith(cmd, "FEA_CreateBoxer_LoadRatings?career=")) {
         g_rate_career = cmd[35] == '1';
         g_rate_row = 0;
@@ -1363,7 +1426,8 @@ void MenuOnCommand(const char* cmd) {
         PrepKey(3);
     } else if (!lstrcmpA(cmd, "PlayFeSfx?id=updown")) {
         StartBatch(BATCH_MOVE, 900, say, sizeof(say));
-    } else if (!lstrcmpA(cmd, "PlayFeSfx?id=leftright") || !lstrcmpA(cmd, "PlayFeSfx?id=bbbleftright")) {
+    } else if (!lstrcmpA(cmd, "PlayFeSfx?id=leftright") || !lstrcmpA(cmd, "PlayFeSfx?id=bbbleftright") ||
+               (!StrCmpNA_(cmd, "PlayFeSfx?id=meter", 18) && !lstrcmpA(g_screen_id, "QUICKTRAINING"))) {
         StartBatch(BATCH_CHANGE, 600, say, sizeof(say));
         // the corner screen draws its arrow and config within a frame or two: read the move soon (the middle draws
         // no config at all)
@@ -1396,6 +1460,12 @@ void MenuOnText(const char* id, const char* text_in) {
     if (id && !StrCmpNA_(id, "$FN2POP", 7) && fn2::OwnMenuUp()) return;
     char text[MAX_TEXT];
     Copy(text, text_in);
+    // quick training: its two rows' labels are drawn once; their values ($2221.. focus, $2231.. intensity) carry them
+    if (!lstrcmpA(g_screen_id, "QUICKTRAINING") && StrId(id) >= 2221 && StrId(id) <= 2239 && StrId(id) % 10) {
+        char t[MAX_TEXT];
+        wsprintfA(t, StrId(id) < 2230 ? "FOCUS, %s" : "INTENSITY, %s", text_in);
+        Copy(text, t);
+    }
     // names use a control character between first and last name; "OPPONENT: X<ctl>TIME TO FIGHT: ..." between lines
     int has_colon = 0;
     for (char* p = text; *p; p++) has_colon |= *p == ':';
@@ -1418,6 +1488,10 @@ void MenuOnText(const char* id, const char* text_in) {
     if (digits && !lstrcmpA(text, "38")) g_vdir = -1;
     if (digits && !lstrcmpA(text, "40")) g_vdir = 1;
     if (OnRatingsScreen() && StrId(id) >= 1801 && StrId(id) <= 1808) g_rate_row = StrId(id) - 1801;
+    if (!lstrcmpA(g_screen_id, "QUICKTRAINING") && StrId(id) > 2250 && StrId(id) < 2270 && StrId(id) % 10) {
+        g_qt_row = StrId(id) > 2260;
+        if (g_batch == BATCH_MOVE) Copy(g_qt_desc, text);
+    }
     if (AccText(id, text)) {
         LeaveCriticalSection(&g_lock);
         return;
@@ -1601,7 +1675,10 @@ void MenuOnText(const char* id, const char* text_in) {
         KeepScrId(id, text);
         // the first item is the focused one: say it with the title right away (skipping a header that repeats it).
         // A text built from several pieces ("1995 - $4614 1 $1414 20") is a header, read after that row
-        if (!g_screen_spoken && !g_desc_screen && !PlainId(id) && !profile_row) {
+        // (quick training is said whole when its batch ends: FinishBatch)
+        const int whole = !lstrcmpA(g_screen_id, "QUICKTRAINING");
+        if (whole) {
+        } else if (!g_screen_spoken && !g_desc_screen && !PlainId(id) && !profile_row) {
             if (lstrlenA(g_scr_info) < (int)sizeof(g_scr_info) - MAX_TEXT) Append(g_scr_info, sizeof g_scr_info, ". ", text);
         } else if (!g_screen_spoken && !g_desc_screen && lstrcmpiA(text, g_title)) {
             // the LAN rules screen draws its rows' labels in the movie's order, not the panel's: its first row (GAME
