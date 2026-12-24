@@ -183,13 +183,16 @@ it. Each song is a set of files that share one name:
 | --- | --- | --- |
 | `Name.mp3` | The whole song: the menus and EA Trax play it | Yes |
 | `Name.load1.mp3`, `Name.load2.mp3` | Loading screen loops (the game picks one of the two) | No: the loading screen keeps the game's own loop for that place |
-| `Name.entrance.mp3` | The ring entrance | No: the song's first 40 seconds are used |
+| `Name.entrance.mp3` | The ring entrance | No: without one, the game's own entrance music plays |
 
 - `.flac` and `.wav` work as well as `.mp3`, and the files can use any sample rate.
 - Name a song `Artist - Title.mp3` and the game's now-playing box shows both. Otherwise it shows the file name as the
   title.
-- The game has nine songs, so up to nine of yours are used, in name order. Each one takes the place of one of the
-  game's songs.
+- The game has nine songs, so up to nine of yours are used. Each one takes the place of one of the game's songs. With
+  custom tracks on, songs always play in random order.
+- **EA TRAX** turns them on: its top row, SONG ROTATION, has a third choice, **RANDOM, CUSTOM TRACKS ON**, next to
+  SEQUENTIAL and RANDOM. Pick SEQUENTIAL or RANDOM to turn them off again. EA TRAX itself always lists the game's own
+  songs.
 - **My Corner > CUSTOM TRACKS** lists your songs, each with an ON/OFF switch. CUSTOM TRACKS at the top turns them all
   off or on, and THE GAME'S OWN SONGS says whether the game's soundtrack still plays alongside them (OFF: only your
   songs play). A keeps the changes, B leaves them. The songs change at once: a song that is playing finishes first.
@@ -198,8 +201,7 @@ it. Each song is a set of files that share one name:
 - **Loading loops** repeat for as long as the loading screen is up, so make them seamless: cut them on the beat, and
   keep the start and end close to silence or matched to each other, or you'll hear a click where they join. About 5 to 10
   seconds is plenty. MP3s exported by LAME (Audacity, Reaper and most others) loop without a gap.
-- On a PC a fight loads in about a second, so turn on **CLASSIC LOADING SCREENS** (the last row of My Corner > CUSTOM
-  TRACKS, or the launcher's settings) to keep the loading screen up long enough to hear the loop. An online server's owner can set it for every
+- On a PC a fight loads in about a second, so turn on **Classic loading screens** in the launcher's settings to keep the loading screen up long enough to hear the loop. An online server's owner can set it for every
   fight on that server.
 - **Ring entrances** get an arena reverb, as the game's own entrance music has, so leave an `.entrance` file dry.
 - **Loudness:** with **Level custom tracks** on (the default), each song is brought to the loudness of the game's own
