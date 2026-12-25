@@ -27,6 +27,7 @@
 
 extern void Speak(const char* utf8);  // access.cpp
 
+void MenuQuiet(int ms);  // access_menu.cpp
 namespace fn2 {
 std::string Screen();          // screens.cpp
 bool LanHostWait();            // menus.cpp: host and show the waiting popup at the next goPlayOnline
@@ -282,6 +283,13 @@ void LanRulesEnd() {
     if (g_restore) LOGR("fn2: LAN rules: our own settings go back");
 }
 
+// netplay.cpp: the host backed out to its rules screen with the session over: on to the title at the next frame
+bool g_leave = false;
+void LanRulesLeave() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_leave = true;
+}
+
 // menus.cpp: ActionScript by name, no arguments
 uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path) { return CallAS(ctx, fn, path, {}); }
 
@@ -289,18 +297,26 @@ uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path) { return C
 void LanRulesTick(X86Context& ctx) {
     CustomTracksPageTick(ctx);
     LanPopupTick(ctx);
-    bool open = false, wait = false, host = false, stop = false, capture = false;
+    bool open = false, wait = false, host = false, stop = false, capture = false, leave = false;
     std::string restore;
     {
         std::lock_guard<std::mutex> hold(g_lock);
         host = g_host_now, stop = g_stop_now;
         g_host_now = g_stop_now = false;
+        if (g_leave && Screen() == "SETTINGS") leave = true, g_leave = false, g_mode = false;
+        else if (g_leave && Screen() != "SETTINGS") g_leave = false;
         static int frames = 0;
         capture = g_mode && Screen() == "SETTINGS" && ++frames % 5 == 0;
         const bool title = Screen() == "MAINMENU";
         if (g_restore && !net::On() && title) restore = g_own, g_restore = false;
         if (g_open && !g_asked && title) open = g_asked = true;
         if (g_wait_frames > 0 && --g_wait_frames == 0) wait = true;
+    }
+    if (leave) {
+        MenuQuiet(1500);  // the title passed through on the way to the lobby is not read
+        const uint32_t r = CallAS(ctx, "changeMainScreen", "_root.gSM", {"screensfe/mainmenu"});
+        LOGR("fn2: LAN rules: the session over, the rules screen left for the title -> %X", r);
+        return;
     }
     if (host) LanRulesHostStart();
     if (stop) LanRulesHostStop();

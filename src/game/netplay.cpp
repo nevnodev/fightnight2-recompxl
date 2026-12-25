@@ -97,6 +97,8 @@ inline unsigned long GetCurrentThreadId() {
 
 namespace fn2 {
 void LanMenuLinked();  // menus.cpp
+bool OnlineSessionOver();  // menus.cpp: true: back to the server's lobby
+void LanRulesLeave();      // lan_rules.cpp: the host's rules screen left for the title
 std::string Screen();  // screens.cpp
 void LanRulesOut(int8_t* out);  // lan_rules.cpp
 void LanRulesIn(const int8_t* in);
@@ -155,6 +157,10 @@ struct State {
     bool fight = false;      // this epoch is a fight (game time running)
     bool lan_hold = false;   // our controller held since the session began: not yet ours to send
     bool screen_edge = false;  // a menu screen came up (FeInitScreen) since the last frame
+    // the host backed out to its rules screen: the session plays on until the joiner reaches the title and goes quiet
+    // (half a second), or three seconds pass, then ends for the host too
+    bool ending = false;
+    std::chrono::steady_clock::time_point ending_at;
     // the last new press by each side's controller (the screen reader stays quiet about the other player's menu moves)
     std::chrono::steady_clock::time_point pressed[2];
     std::chrono::steady_clock::time_point heard;  // the other side's last packet (a LAN session ends after 10 s of silence)
@@ -711,18 +717,32 @@ void Resync(bool dry) {
 // a LAN session whose other side went quiet (closed, crashed, or the network dropped it): the session ends and this
 // copy plays on alone, our controller as player one
 bool LanSilent() {
-    if (!g.lan || std::chrono::steady_clock::now() - g.heard < std::chrono::seconds(10)) return false;
+    if (!g.lan) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (g.ending) {
+        if (now - g.heard < std::chrono::milliseconds(500) && now - g.ending_at < std::chrono::seconds(3)) return false;
+        LOGR("net: LAN: the host's back out ends the session at epoch %u frame %u", g.epoch, g.frame);
+        g.on = g.lan = g.lan_enter = g.lan_hold = g.ending = false;
+        fn2::ClassicLoadingOverride(-1);
+        if (g.sock != INVALID_SOCKET) closesocket(g.sock);
+        g.sock = INVALID_SOCKET;
+        fn2::LanRulesLeave();
+        ::Speak(fn2::OnlineSessionOver() ? "Back to the lobby." : "LAN session ended.");
+        return true;
+    }
+    if (now - g.heard < std::chrono::seconds(10)) return false;
     LOGR("net: LAN: nothing from the other copy for 10 s at epoch %u frame %u, the session ends", g.epoch, g.frame);
     g.on = g.lan = g.lan_enter = g.lan_hold = false;
     fn2::ClassicLoadingOverride(-1);
     if (g.sock != INVALID_SOCKET) closesocket(g.sock);
     g.sock = INVALID_SOCKET;
-    ::Speak("The other player left. The LAN session has ended.");
+    ::Speak(fn2::OnlineSessionOver() ? "The other player left. Back to the lobby." : "The other player left. The LAN session has ended.");
     return true;
 }
 
 void Step(int poller) {
     FlushDraws();
+    if (g.on && g.ending && LanSilent()) return;  // the host's back out: over once the joiner is quiet, or 3 s on
     {  // the match object's phase words, logged as they change
         static uint32_t last[3] = {1, 1, 1};
         const uint32_t now[3] = {kernel::R32(0x37FFD0 + 0xCE4), kernel::R32(0x37FFD0 + 0xD38), kernel::R32(0x37FFD0 + 0xD3C)};
@@ -1749,14 +1769,26 @@ bool LanLinked() { return g.on && g.lan; }
 void ScreenChanged() {
     if (!g.on) return;
     g.screen_edge = true;
-    // back on the title menu: the LAN session is over (both sides reach it on the same frame)
-    if (g.lan && Screen() == "MAINMENU") {
+    // back on the title menu: the LAN session is over (both sides reach it on the same frame). The host came to
+    // controller select from its rules screen, so a back out of the pre-fight screens takes it there on the frame the
+    // joiner reaches the title: the session ends for it too, and it goes on to the title
+    const std::string screen = Screen();
+    const bool rules = screen == "SETTINGS" && g.side == 0;
+    if (g.lan && rules && !g.ending) {
+        LOGR("net: LAN: the host is back on its rules screen at epoch %u frame %u: the session ends when the joiner does",
+             g.epoch, g.frame);
+        g.ending = true;
+        g.ending_at = std::chrono::steady_clock::now();
+        return;
+    }
+    if (g.lan && screen == "MAINMENU") {
         LOGR("net: LAN: back on the title menu at epoch %u frame %u, the session ends", g.epoch, g.frame);
+        g.ending = false;
         g.on = g.lan = g.lan_enter = g.lan_hold = false;
         fn2::ClassicLoadingOverride(-1);
         if (g.sock != INVALID_SOCKET) closesocket(g.sock);
         g.sock = INVALID_SOCKET;
-        ::Speak("LAN session ended.");
+        ::Speak(fn2::OnlineSessionOver() ? "Back to the lobby." : "LAN session ended.");
     }
 }
 

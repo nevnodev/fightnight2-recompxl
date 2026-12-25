@@ -85,6 +85,7 @@ extern void Speak(const char* utf8);  // access.cpp: said through the screen rea
 extern void MenuOwnShown(const char* focus);     // access_menu.cpp: our menu is about to show and says itself
 extern void MenuPopupShown();                    // access_menu.cpp: a popup of ours is about to show
 extern void MenuMuteNextScreen(const char* id);  // access_menu.cpp: the title's name not read as NETPLAY opens there
+extern void MenuQuiet(int ms);                   // access_menu.cpp: the texts drawn for that long not read
 extern void MenuDropPending();                   // access_menu.cpp: the texts it was gathering dropped
 
 namespace {
@@ -452,7 +453,7 @@ namespace {
 enum class Pop { None, Choice, More, Quit, Lan, WaitHost, WaitJoin, Servers, EnterAddr, Contacting, Online, EnterCode, Message,
                  EnterEmail, EnterNick, EnterFn, Asking, LostCode, Fights,
                  JoinOrAdmin, Admin, Players, PlayerAct, EnterServerName, EnterWelcome, ServerSet,
-                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk, DiscardAsk };
+                 EnterPw, EnterOtp, NewPw, NewPw2, MoveOver, OfferPw, Forgot, EnterGuest, Page, EnterPage, PageAsk, UpdateAsk, LeaveAsk, DiscardAsk, Private };
 // the account request out (Pop::Asking), and the server's answers (fn2_accounts.py)
 enum class Ask { None, Check, Register, NewCode, SignIn, Resume, List, Players, Act, SetServer, SignInPw, MailCode, SetPw, Guest, Page,
                  CheckOtp };
@@ -522,7 +523,7 @@ size_t g_keep_player = SIZE_MAX, g_keep_fight = SIZE_MAX;  // back to a list: th
 enum class Act {
     Online, Lan, LanHost, LanJoin, Host, Join, Admin, Players, Server, Back, EditName, EditWelcome,
     UseServer, AddServer, MoreServers, Fight, MoreFights, Player, MorePlayers, PlayerDo, HostPrivate, JoinCode,
-    More, PageRow, Rollback, Classic, Tracks, Order
+    More, PageRow, Rollback, Classic, Tracks, Order, Private, ExitLobby
 };
 // SERVER SETTINGS' switches, as create-a-champ's first screen: left and right change one (its leftright sound), and
 // leaving the screen saves what changed in one request. -1: unchanged
@@ -557,6 +558,10 @@ std::atomic<bool> g_netplay_open{false};  // goPlayOnline opens NETPLAY (from GA
 std::atomic<bool> g_modes_a{false};       // A on GAME MODES: which row, asked at the next tick
 std::atomic<int> g_press_b{0};            // pad polls left to hold B for the player (GAME MODES back to the title)
 std::atomic<bool> g_from_modes{false};    // NETPLAY came from GAME MODES: its back goes there
+// the server's lobby is a place: an online session's end (the fight over, or a side backing out) brings the player back
+// to it, still signed in, as the title menu settles; EXIT LOBBY (asked first) is the way out to the title's own rows
+std::atomic<bool> g_lobby_return{false};
+bool g_exit_lobby = false;                // LeaveAsk came from EXIT LOBBY: yes goes to the title, not the server list
 std::atomic<bool> g_pick{false};         // A on one of our rows: which one, asked at the next tick
 std::vector<Row> g_menu_rows;
 constexpr size_t kMenuMax = 6;           // the rows the title menu draws (its tapes)
@@ -869,11 +874,12 @@ std::string ShownCode(const std::string& nick, const std::vector<uint8_t>& a) {
 // the screens shown as real menus
 bool IsReal(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::Admin ||
-           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct || p == Pop::ServerSet || p == Pop::Page;
+           p == Pop::Fights || p == Pop::Players || p == Pop::PlayerAct || p == Pop::ServerSet || p == Pop::Page ||
+           p == Pop::Private;
 }
 bool IsMenu(Pop p) {
     return p == Pop::Choice || p == Pop::Lan || p == Pop::Servers || p == Pop::Online || p == Pop::JoinOrAdmin || p == Pop::Admin || p == Pop::Players ||
-           p == Pop::PlayerAct || p == Pop::Fights || p == Pop::ServerSet || p == Pop::Page;
+           p == Pop::PlayerAct || p == Pop::Fights || p == Pop::ServerSet || p == Pop::Page || p == Pop::Private;
 }
 // a popup shown: a menu screen joins the trail (one already on it: back to it, the rest dropped)
 void Track(Pop p) {
@@ -935,19 +941,25 @@ std::string MenuRows(Pop p) {
     if (p == Pop::Choice) {
         g_menu_title = "NETPLAY";
         g_menu_rows = {{"ONLINE", Act::Online}, {"LAN PLAY", Act::Lan}};
+    } else if (p == Pop::Private) {
+        g_menu_title = "PRIVATE FIGHTS";
+        g_menu_rows = {{"HOST PRIVATE", Act::HostPrivate, 0, "HOST A PRIVATE FIGHT, JOINED BY ITS CODE"},
+                       {"JOIN BY CODE", Act::JoinCode, 0, "JOIN A PRIVATE FIGHT BY ITS CODE"}};
+        say = "Left out of the list of fights: the other player types its four-letter code.";
     } else if (p == Pop::Lan) {
         g_menu_title = "LAN PLAY";
         g_menu_rows = {{"HOST A FIGHT", Act::LanHost}, {"JOIN A FIGHT", Act::LanJoin}};
         say = "Play on your network.";
     } else if (p == Pop::Online) {
         g_menu_title = Upper(g_server_name.empty() ? g_server_addr : g_server_name);
+        // six rows at most (the menu's tapes): private fights share one row, and EXIT LOBBY is always the last
         g_menu_rows = {{"HOST A FIGHT", Act::Host},
-                       {"HOST PRIVATE", Act::HostPrivate, 0, "HOST A PRIVATE FIGHT, JOINED BY ITS CODE"},
                        {"JOIN A FIGHT", Act::Join},
-                       {"JOIN BY CODE", Act::JoinCode, 0, "JOIN A PRIVATE FIGHT BY ITS CODE"}};
+                       {"PRIVATE FIGHTS", Act::Private, 0, "PRIVATE FIGHTS: HOST ONE, OR JOIN ONE BY ITS CODE"}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
         if (ServerFlags() & kfPages && g_server_flags2 & kf2More)  // nothing more on the server: no row for it
             g_menu_rows.push_back({"MORE", Act::More, 0, "MORE FROM THIS SERVER"});
+        g_menu_rows.push_back({"EXIT LOBBY", Act::ExitLobby, 0, "EXIT LOBBY, TO THE TITLE SCREEN"});
         if (std::getenv("FN2_MENU_ROWS"))  // testing: as many rows as the menu draws
             while (g_menu_rows.size() < size_t(std::atoi(std::getenv("FN2_MENU_ROWS"))))
                 g_menu_rows.push_back({"ROW " + std::to_string(g_menu_rows.size() + 1), Act::Back});
@@ -1056,7 +1068,7 @@ Pop MenuPick(int row) {
         g_online = g_private = false;
         LanRulesHost();  // the rules screen: hosting starts there and the host waits on it
         return Pop::None;
-    case Act::LanJoin: return net::LanJoin() ? Pop::WaitJoin : Pop::None;
+    case Act::LanJoin: g_online = false; return net::LanJoin() ? Pop::WaitJoin : Pop::None;
     case Act::Host:
     case Act::HostPrivate:
         net::OnlineStop();
@@ -1067,6 +1079,8 @@ Pop MenuPick(int row) {
     case Act::Join: net::OnlineStop(); return AskList(0);
     case Act::JoinCode: net::OnlineStop(); g_entry.clear(); return Pop::EnterCode;
     case Act::Admin: return Pop::Admin;
+    case Act::Private: return Pop::Private;
+    case Act::ExitLobby: g_exit_lobby = true; return Pop::LeaveAsk;
     case Act::Players: return AskPlayers(0);
     case Act::Server: return Pop::ServerSet;
     case Act::EditName: g_entry = g_server_name; return Pop::EnterServerName;
@@ -1751,6 +1765,7 @@ void LanButton(int button) {
             g_online = false;
             LanRulesHost();  // the rules screen: hosting starts there and the host waits on it
         } else {
+            g_online = false;
             g_next = net::LanJoin() ? Pop::WaitJoin : Pop::None;
         }
         break;
@@ -2061,11 +2076,14 @@ void LanButton(int button) {
             ServerTracksLeave();
             net::OnlineStop();
             if (!g_trail.empty() && g_trail.back() == Pop::Online) g_trail.pop_back();
+            if (g_exit_lobby) g_trail.clear();  // EXIT LOBBY: the title's own rows
             g_next = g_trail.empty() ? Pop::None : g_trail.back();
-            LOGR("fn2: menus: left the server");
+            g_online = false;
+            LOGR("fn2: menus: left the server%s", g_exit_lobby ? " (exit lobby)" : "");
         } else {
             g_next = Pop::Online;
         }
+        g_exit_lobby = false;
         break;
     case Pop::UpdateAsk:
         if (button == 0 && StartLauncher()) g_next = Pop::None;
@@ -2480,8 +2498,10 @@ bool LanPopup() {
         break;
     case Pop::LeaveAsk:
         title = "ONLINE";
-        text = "LEAVE " + (g_server_name.empty() ? std::string("THE SERVER") : Upper(g_server_name)) +
-               "? WHAT THE SERVER SET, SUCH AS ITS SONGS, GOES BACK TO YOUR OWN. YOU STAY SIGNED IN FOR NEXT TIME.";
+        text = (g_exit_lobby ? std::string("EXIT THE LOBBY OF ") : std::string("LEAVE ")) +
+               (g_server_name.empty() ? std::string("THE SERVER") : Upper(g_server_name)) +
+               (g_exit_lobby ? "? YOU GO BACK TO THE TITLE SCREEN." : "?") +
+               " WHAT THE SERVER SET, SUCH AS ITS SONGS, GOES BACK TO YOUR OWN. YOU STAY SIGNED IN FOR NEXT TIME.";
         b0 = "YES", b1 = "NO";
         break;
     case Pop::WaitHost:
@@ -2540,6 +2560,21 @@ void GameModesTick(X86Context& ctx) {
         g_netplay_open = g_from_modes = false;
         return;
     }
+    static int back_wait = 0;
+    if (g_lobby_return) {  // an online session over: the server's lobby again once the title menu has settled
+        if (++back_wait < 20) return;
+        back_wait = 0;
+        g_lobby_return = false;
+        LOGR("fn2: menus: back to the lobby of %s", g_server_addr.c_str());
+        g_trail = {Pop::Choice, Pop::Servers};
+        g_up = Pop::None;
+        g_menu_row[Pop::Online] = 0;
+        g_chosen = true;
+        g_next = Pop::Online;
+        LanCallAS(ctx, "goPlayOnline", "_root.gMainScreen");
+        return;
+    }
+    back_wait = 0;
     if (!g_netplay_open) return;
     if (++wait < 20) return;  // the title menu settled first
     wait = 0;
@@ -2824,6 +2859,15 @@ void LanRulesHostStop() {
 
 // the session began (netplay.cpp closes the popup): no popup up any more
 void LanMenuLinked() { g_up = g_next = Pop::None, g_chosen = false, g_entry_up = false, g_rules_hosting = false; }
+// netplay.cpp: a session ended back on the title menu. An online one (hosted or joined on a server, signed in) goes
+// back to that server's lobby; true: it will
+bool OnlineSessionOver() {
+    if (!g_online || g_server_addr.empty() || g_nick.empty()) return false;
+    g_lobby_return = true;
+    MenuMuteNextScreen("MAINMENU");  // the lobby is read as it opens, not the title passed through
+    MenuQuiet(1500);
+    return true;
+}
 // the bsearch hook below: the sound goOnline plays after a button (its forward) is left out when the button opened a
 // prompt or a message: those play the popup's own sound (helpin) as they show
 std::atomic<int64_t> g_button_at{0};
