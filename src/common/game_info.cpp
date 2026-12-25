@@ -21,6 +21,8 @@ void CustomTracksLoad();                                // custom_tracks.cpp
 bool ButtonPictures(uint32_t header, uint32_t palette);  // buttons.cpp
 extern bool modern_buttons;                              // buttons.cpp
 bool InFight();                                          // src/game/ultrawide.cpp
+bool SaveImportWanted();  // src/game/save_import.cpp: --import-save, or a save dropped on the exe
+int SaveImportRun();
 #ifdef _WIN32
 void StartBootWatch();  // src/game/watchdog.cpp: logs every thread when no frame comes at boot
 #endif
@@ -136,6 +138,7 @@ std::array<uint16_t, 2> Keys(int c) {
 
 // after the settings load: FN2_MODERN_BUTTONS (1 or 0) overrides it, for the headless harness, which has no settings file
 void Init() {
+    if (SaveImportWanted()) std::exit(SaveImportRun());  // a PS2 or Xbox save imported, and no game
     if (const char* e = std::getenv("FN2_SKIP_INTRO"); e && *e) skip_intro = *e == '1';
     if (skip_intro) LOGR("fn2: the intro movies are skipped (skip_intro)");
     if (const char* e = std::getenv("FN2_HIDE_HUD"); e && *e) hide_hud = *e == '1';
