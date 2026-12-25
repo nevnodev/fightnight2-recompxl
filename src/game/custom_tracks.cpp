@@ -1024,6 +1024,8 @@ std::vector<OwnSong> CustomTracksOwn() {
     std::vector<OwnSong> out;
     for (const Wanted& w : AllSongs())
         if (!w.server) out.push_back({w.song.name, w.on});
+    // listed by name: the songs play in a new order each run, but the screen keeps one
+    std::sort(out.begin(), out.end(), [](const OwnSong& a, const OwnSong& b) { return Lower(a.name) < Lower(b.name); });
     return out;
 }
 

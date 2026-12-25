@@ -196,12 +196,10 @@ const app::GameInfo app::kGame = {
         {"level_tracks", &fn2::level_tracks, nullptr, "Level custom tracks",
          "Each custom song is brought to the loudness of the game's own songs (-10.6 LUFS): a louder one turned down, a "
          "quieter one up, with its few loudest peaks held just under full scale. Off, each plays as it was mastered."},
-        {"console_reverb", nullptr, &fn2::console_reverb, "Arena reverb",
-         "The reverb the game puts on punches, the crowd and the other fight sounds, set for each venue, as the "
-         "console's sound chip played it.", fn2::kConsoleReverbChoices},
-        {"reverb_sound", nullptr, &fn2::reverb_sound, "Arena reverb sound",
-         "Whose reverb: the Xbox's, or the PS2's, the same \"Studio Large\" reverb its sound chip played in every "
-         "venue, built in. Its level is the Arena reverb setting's.", fn2::kReverbSoundChoices},
+        // the reverb's level is no longer a setting (NevEd 2026-12-25): always as the game sets it (console_reverb 1)
+        {"reverb_sound", nullptr, &fn2::reverb_sound, "Arena reverb",
+         "The reverb on punches, the crowd and the other fight sounds: the PS2's, the \"Studio Large\" reverb its "
+         "sound chip played in every venue, or the Xbox's, set for each venue.", fn2::kReverbSoundChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
