@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+struct X86Context;
 namespace fn2 {
 
 struct Pcm {
@@ -30,5 +31,6 @@ void CustomTracksSetOwn(const std::vector<OwnSong>& songs);  // saved, then the 
 void CustomTracksScreens(uint32_t big, uint32_t size);  // a front end archive just unpacked
 void CustomTracksScreenEnter();                         // callGF("FN2_CUSTOMTRAX")
 bool CustomTracksScreenName(std::string& title);        // a row's name while the screen loads
+void CustomTracksPageTick(X86Context& ctx);             // each front end pad update: the bumpers flip pages of songs
 
 }  // namespace fn2

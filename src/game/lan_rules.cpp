@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "game/custom_tracks.h"
 #include "core/log.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -286,6 +287,7 @@ uint32_t LanCallAS(X86Context& ctx, const char* fn, const char* path) { return C
 
 // each title-menu pad update with no session (netplay.cpp)
 void LanRulesTick(X86Context& ctx) {
+    CustomTracksPageTick(ctx);
     LanPopupTick(ctx);
     bool open = false, wait = false, host = false, stop = false, capture = false;
     std::string restore;

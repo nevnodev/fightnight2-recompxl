@@ -37,6 +37,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "core/input.h"
+#include "game/access.h"
 #include "game/custom_tracks.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -54,8 +55,20 @@ int g_name = 0;          // the next trackname asked for
 bool g_with_game = true;  // THE GAME'S OWN SONGS, kept while CUSTOM TRACKS is off
 std::vector<OwnSong> g_songs;  // as the screen shows them
 
-constexpr size_t kMostSongs = 8;  // nine rows: the game's songs, eight songs
+constexpr size_t kMostSongs = 8;  // nine rows: the game's songs, eight songs (a page)
+// more than eight songs: pages of eight, flipped with the bumpers (CustomTracksPageTick). The last page shows the last
+// eight songs, so every page fills the screen's rows (the game's screen has no scrolling)
+size_t g_page = 0;
+size_t Pages() { return g_songs.size() <= kMostSongs ? 1 : (g_songs.size() + kMostSongs - 1) / kMostSongs; }
+size_t PageFirst() {
+    if (g_songs.size() <= kMostSongs) return 0;
+    return std::min(g_page * kMostSongs, g_songs.size() - kMostSongs);
+}
 
+std::string Upper(std::string name) {
+    for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return name;
+}
 struct Row {
     std::string name;
     bool on;
@@ -63,11 +76,8 @@ struct Row {
 std::vector<Row> Rows() {
     std::vector<Row> rows;
     rows.push_back({"THE GAME'S OWN SONGS", custom_tracks ? custom_tracks == 2 : g_with_game});
-    for (size_t i = 0; i < g_songs.size() && i < kMostSongs; i++) {
-        std::string name = g_songs[i].name;
-        for (char& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
-        rows.push_back({name, g_songs[i].on});
-    }
+    const size_t first = PageFirst();
+    for (size_t i = first; i < g_songs.size() && i < first + kMostSongs; i++) rows.push_back({Upper(g_songs[i].name), g_songs[i].on});
     return rows;
 }
 
@@ -250,8 +260,51 @@ void CustomTracksScreenEnter() {
     std::lock_guard<std::mutex> hold(g_lock);
     g_mode = true;
     g_songs = CustomTracksOwn();
+    g_page = 0;
     LOGR("custom tracks: the CUSTOM TRACKS screen (%zu song%s of the player's own)", g_songs.size(),
          g_songs.size() == 1 ? "" : "s");
+}
+
+// each front end pad update (lan_rules.cpp): on the CUSTOM TRACKS screen with more than eight songs, the left bumper
+// (white) or right bumper (black) shows the page before or after: the rows' switches kept, the song rows renamed and
+// set, the page said
+std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args);  // menus.cpp
+void CustomTracksPageTick(X86Context& ctx) {
+    static bool held_l = false, held_r = false;
+    const input::Pad p = input::Poll(0);
+    const bool l = p.analog[5] > 60, r = p.analog[4] > 60;  // white, black
+    const bool press_l = l && !held_l, press_r = r && !held_r;
+    held_l = l, held_r = r;
+    if (!press_l && !press_r) return;
+    std::vector<std::pair<std::string, bool>> show;
+    size_t page, pages, first;
+    {
+        std::lock_guard<std::mutex> hold(g_lock);
+        if (!g_mode || g_loading) return;
+        pages = Pages();
+        if (pages < 2) return;
+        // the switches as the player left them
+        const size_t was = PageFirst();
+        for (size_t i = 0; i < kMostSongs && was + i < g_songs.size(); i++) {
+            const std::string path = "_root.gMainScreen.Track" + std::to_string(i + 1);
+            g_songs[was + i].on = MenuAskAS(ctx, "getValue", path.c_str(), {}) != "0";
+        }
+        g_page = press_r ? (g_page + 1) % pages : (g_page + pages - 1) % pages;
+        page = g_page, first = PageFirst();
+        for (size_t i = 0; i < kMostSongs && first + i < g_songs.size(); i++)
+            show.push_back({Upper(g_songs[first + i].name), g_songs[first + i].on});
+    }
+    for (size_t i = 0; i < show.size(); i++) {
+        const std::string path = "_root.gMainScreen.Track" + std::to_string(i + 1);
+        MenuAskAS(ctx, "setLabel", path.c_str(), {show[i].first.c_str()});
+        MenuAskAS(ctx, "setValue", path.c_str(), {show[i].second ? "1" : "0"});
+    }
+    MenuAskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=leftright"});
+    char say[160];
+    std::snprintf(say, sizeof say, "Page %zu of %zu, songs %zu to %zu. %s, %s", page + 1, pages, first + 1,
+                  first + show.size(), show.empty() ? "" : show[0].first.c_str(), show.empty() || show[0].second ? "ON" : "OFF");
+    Speak(say);
+    LOGR("custom tracks: CUSTOM TRACKS page %zu of %zu", page + 1, pages);
 }
 
 // the now-playing names asked by FEA_LoadTrax in our mode: a row's name (custom_tracks.cpp's hook)
@@ -332,7 +385,8 @@ X86_FUNC(sub_000C8EF0) {
                 const bool on = v[0] != 0, with_game = v[1] != 0;
                 fn2::g_with_game = with_game;
                 fn2::custom_tracks = on ? (with_game ? 2 : 1) : 0;
-                for (size_t i = 0; i < fn2::g_songs.size() && i < fn2::kMostSongs; i++) fn2::g_songs[i].on = v[2 + i] != 0;
+                for (size_t i = 0, first = fn2::PageFirst(); first + i < fn2::g_songs.size() && i < fn2::kMostSongs; i++)
+                    fn2::g_songs[first + i].on = v[2 + i] != 0;
                 app::Save();
                 LOGR("custom tracks: CUSTOM TRACKS saved (%s): mode %u", text.c_str(), fn2::custom_tracks);
                 const std::vector<fn2::OwnSong> songs = fn2::g_songs;
