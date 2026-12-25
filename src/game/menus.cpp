@@ -529,6 +529,7 @@ enum class Act {
 // leaving the screen saves what changed in one request. -1: unchanged
 int g_set_rollback = -1, g_set_classic = -1, g_set_tracks = -1, g_set_order = -1;
 bool g_set_saving = false;    // that request is out (Ask::SetServer)
+std::atomic<bool> g_host_x{false};  // X on the join list: host a fight (the pad hook; the tick takes it)
 std::atomic<int> g_lr{0};     // left (-1) or right (+1) pressed on SERVER SETTINGS (the pad hook; the tick takes it)
 bool g_quiet_present = false;  // the menu shown again for a switch's new value: only the value said
 struct Row {
@@ -953,8 +954,8 @@ std::string MenuRows(Pop p) {
     } else if (p == Pop::Online) {
         g_menu_title = Upper(g_server_name.empty() ? g_server_addr : g_server_name);
         // six rows at most (the menu's tapes): private fights share one row, and EXIT LOBBY is always the last
-        g_menu_rows = {{"HOST A FIGHT", Act::Host},
-                       {"JOIN A FIGHT", Act::Join},
+        // hosting is X on the join list (NevEd 2026-12-25: as other games have it, and the room kept for more rows)
+        g_menu_rows = {{"FIGHTS", Act::Join, 0, "FIGHTS: JOIN ONE THAT IS WAITING, OR PRESS X TO HOST ONE"},
                        {"PRIVATE FIGHTS", Act::Private, 0, "PRIVATE FIGHTS: HOST ONE, OR JOIN ONE BY ITS CODE"}};
         if (g_role >= 1) g_menu_rows.push_back({"ADMIN", Act::Admin});
         if (ServerFlags() & kfPages && g_server_flags2 & kf2More)  // nothing more on the server: no row for it
@@ -983,7 +984,7 @@ std::string MenuRows(Pop p) {
         if (fit < n) say += " Servers " + std::to_string(g_servers_view + 1) + " to " +
                             std::to_string(std::min(n, g_servers_view + fit)) + ".";
     } else if (p == Pop::Fights) {
-        g_menu_title = "JOIN A FIGHT";
+        g_menu_title = "FIGHTS";
         const size_t n = g_fights.size(), fit = kMenuMax - 1;
         if (g_fights_view >= n) g_fights_view = 0;
         for (size_t i = g_fights_view; i < n && i < g_fights_view + fit; i++) {
@@ -993,12 +994,13 @@ std::string MenuRows(Pop p) {
         }
         const bool more = g_fights_view + fit < n || g_fights_first + int(n) < g_fights_total;
         g_menu_rows.push_back({more ? "MORE FIGHTS" : "LOOK AGAIN", Act::MoreFights});
-        say = g_fights_total == 0   ? "No fights are waiting. Host one, or look again in a moment."
+        say = g_fights_total == 0   ? "No fights are waiting. Press X to host one, or look again in a moment."
               : g_fights_total == 1 ? "1 fight is waiting."
                                     : std::to_string(g_fights_total) + " fights are waiting.";
         if (n && (more || g_fights_view || g_fights_first))
             say += " Fights " + std::to_string(g_fights_first + g_fights_view + 1) + " to " +
                    std::to_string(g_fights_first + std::min(n, g_fights_view + fit)) + ".";
+        if (g_fights_total) say += " X hosts your own.";
     } else if (p == Pop::Players) {
         g_menu_title = "PLAYERS";
         const size_t n = g_players.size(), fit = kMenuMax - 1;
@@ -1650,6 +1652,15 @@ void LanPopupPad(input::Pad& pad) {
         g_kb == Kb::Off)
         g_popup_b = true;
     b_held = pad.analog[1] > 128;
+    {  // X on the join list hosts a fight
+        static bool x_held = false;
+        const bool x_now = pad.analog[input::kX - input::kA] > 128;
+        if (!g_entry_up && g_menu_shown && g_up == Pop::Fights && g_kb == Kb::Off) {
+            if (x_now && !x_held) g_host_x = true;
+            pad.analog[input::kX - input::kA] = 0;
+        }
+        x_held = x_now;
+    }
     if (!g_entry_up && g_menu_shown && g_up == Pop::ServerSet && g_kb == Kb::Off) {  // its switches: left and right
         static int lr_was = 0;
         int lr = (pad.buttons & 4) || pad.lx < -16000 ? -1 : (pad.buttons & 8) || pad.lx > 16000 ? 1 : 0;
@@ -2631,6 +2642,14 @@ void LanPopupTick(X86Context& ctx) {
     // the game's own back sound ("cancel") out of a menu, as its screens play it (A on a row plays its forward itself)
     if (g_back_sfx.exchange(false)) AskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=cancel"});
     const int lr = g_lr.exchange(0);
+    if (g_host_x.exchange(false) && g_menu_shown && g_up == Pop::Fights) {
+        AskAS(ctx, "callGF", "_root.gMainScreen", {"PlayFeSfx", "id=forward"});
+        net::OnlineStop();
+        g_online = true;
+        g_private = false;
+        LanRulesHost();  // the rules screen: hosting on the server starts there and the host waits on it
+        return Present(ctx, Pop::None);
+    }
     if (g_pick.exchange(false)) {  // A on a real menu's row
         const int row = std::atoi(AskAS(ctx, "getSelectedIndex", "_root.gFM", {}).c_str());
         g_menu_row[g_up] = row;
