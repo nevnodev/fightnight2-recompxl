@@ -431,13 +431,15 @@ constexpr Path kHaymakers[kPunches] = {
     {{{-0.38f, -0.92f, 4}, {kD, -kD, 4}, {0, -1, 1}, {-kD, -kD, 1}, {-1, 0, 1}, {-kD, kD, 1}, {0, 1, 2}}},
     {{{kD, -kD, 4}, {-0.38f, -0.92f, 4}, {0, -1, 1}, {kD, -kD, 1}, {1, 0, 1}, {kD, kD, 1}, {0, 1, 2}}},
 };
-constexpr uint16_t kKeys[kPunches] = {'U', 'I', 'J', 'K', 'M', 0xBC /* VK_OEM_COMMA */};
+// the letters as the number pad (NevEd 2026-12-25): U I O, J K L and M comma period are its rows 7 8 9, 4 5 6 and
+// 1 2 3, so U O straights, J L hooks, M period uppercuts, and with a block key held U I O and J K L aim the guard
+constexpr uint16_t kKeys[kPunches] = {'U', 'O', 'J', 'L', 'M', 0xBE /* VK_OEM_PERIOD */};
 constexpr uint32_t kScriptKeys[kPunches] = {kSkU, kSkI, kSkJ, kSkK, kSkM, kSkComma};
 // the number pad as well (NumLock on), in rows of three: 7 9 straights, 4 6 hooks, 1 3 uppercuts
 constexpr uint16_t kPadKeys[kPunches] = {0x67, 0x69, 0x64, 0x66, 0x61, 0x63};
 constexpr uint16_t kSpace = 0x20;      // Space: the haymaker (the left thumb rests on it; left Ctrl was, before)
-constexpr uint16_t kBlockKeys[] = {0xA3, 0xA2};  // VK_RCONTROL, VK_LCONTROL: block, aimed with the number pad (left
-                                                 // Ctrl for keyboards without the right one: Mac laptops)
+constexpr uint16_t kBlockKeys[] = {0xA3, 0xA2, 0xA1};  // VK_RCONTROL, VK_LCONTROL, VK_RSHIFT: block, aimed with the
+                                                       // number pad or the letters (right Shift for a Mac's one Ctrl)
 // Right Ctrl held blocks: on CONFIG 1-4 it holds RT (block) with the right stick pointed by the number pad's top
 // row 7 8 9 (up-left, up, up-right) or its middle row 4 5 6 (down-left, down, down-right): straight up and down guard
 // the head and the body, the diagonals parry. CONFIG 5 and 6 block with the right stick alone (RT punches there), so
@@ -447,7 +449,9 @@ struct BlockDir {
     float x, y;
 };
 constexpr BlockDir kBlockDirs[] = {{0x67, -kD, kD}, {0x68, 0, 1},   {0x69, kD, kD},
-                                   {0x64, -kD, -kD}, {0x65, 0, -1}, {0x66, kD, -kD}};
+                                   {0x64, -kD, -kD}, {0x65, 0, -1}, {0x66, kD, -kD},
+                                   {'U', -kD, kD},   {'I', 0, 1},   {'O', kD, kD},
+                                   {'J', -kD, -kD},  {'K', 0, -1},  {'L', kD, -kD}};
 // the face buttons of a button configuration: X left straight, Y right straight, A left hook, B right hook, X+A the
 // left uppercut, Y+B the right (0x113E0 turns X Y A B into 0x02 0x04 0x08 0x10; 0x11C00 makes 0x20 of 0x02|0x08 and
 // 0x40 of 0x04|0x10)
@@ -475,6 +479,8 @@ Clock::time_point g_rest_start;
 constexpr int64_t kCharHoldMs = 120;
 std::atomic<bool> g_comma_key{false};
 std::atomic<int64_t> g_comma_until{0};
+std::atomic<bool> g_period_key{false};  // the period, an uppercut key since 2026-12-25, held the same way
+std::atomic<int64_t> g_period_until{0};
 int64_t NowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
@@ -482,6 +488,7 @@ int64_t NowMs() {
 bool Down(uint16_t vk) {
     if (!vk) return false;
     if (vk == 0xBC && (g_comma_key || NowMs() < g_comma_until)) return true;
+    if (vk == 0xBE && (g_period_key || NowMs() < g_period_until)) return true;
     if (ScriptOn()) {
         std::lock_guard<std::mutex> hold(g_script_lock);
         for (uint16_t k : g_script.vks)
@@ -756,6 +763,9 @@ bool PunchKeyMessage(uint32_t msg, uintptr_t wp, intptr_t lp) {
     if ((msg == kKeyDown || msg == kSysKeyDown) && wp == kComma) g_comma_key = true, comma = true;
     else if ((msg == kKeyUp || msg == kSysKeyUp) && wp == kComma) g_comma_key = false, comma = true;
     else if (msg == kChar && wp == ',') g_comma_until = NowMs() + kCharHoldMs, comma = true;
+    else if ((msg == kKeyDown || msg == kSysKeyDown) && wp == 0xBE) g_period_key = true;
+    else if ((msg == kKeyUp || msg == kSysKeyUp) && wp == 0xBE) g_period_key = false;
+    else if (msg == kChar && wp == '.') g_period_until = NowMs() + kCharHoldMs;
     else if ((msg == kKeyDown || msg == kKeyUp) && wp == kPacket) comma = true;
     static std::atomic<int> told{0};
     if (comma && told++ < 200)

@@ -101,7 +101,7 @@ constexpr uint16_t kMouseRight = 0x02, kBackspace = 0x08, kTab = 0x09, kEnter = 
 // X taunts; Y clinches; START pauses. On today's pad White and Black are LB and RB.
 // The keys: WASD moves, the mouse is the right stick (its strokes the punches), Shift leans, the right mouse button
 // blocks; Enter and Backspace choose and go back in the menus, F and G are A and B in a fight. The punches
-// have keys of their own (punch_input.cpp: U I jabs, J K hooks, M comma uppercuts, or the number pad's 7 9, 4 6, 1 3;
+// have keys of their own (punch_input.cpp: U O jabs, J L hooks, M period uppercuts, or the number pad's 7 9, 4 6, 1 3;
 // Space for haymakers; either Ctrl blocks, aimed with the number pad), so the
 // right stick's directions have none by default (IJKL before; the settings window can still bind them).
 std::array<uint16_t, 2> Keys(int c) {
@@ -205,11 +205,11 @@ const app::GameInfo app::kGame = {
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "
          "Stick speed: how fast the mouse moves is how far the stick is pushed, as before.", fn2::kMousePunchChoices},
         {"punch_keys", &fn2::punch_keys, nullptr, "Punch keys",
-         "Every punch on one key: U and I jabs, J and K hooks, M and comma uppercuts (left and right), or on the number "
-         "pad (NumLock on) 7 and 9 jabs, 4 and 6 hooks, 1 and 3 uppercuts; with Space the haymaker, with Shift to the "
-         "body. Either Ctrl blocks, aimed with the number pad: 7 8 9 up-left, up, up-right, 4 5 6 down-left, down, "
-         "down-right (up and down guard the head and body, the diagonals parry). A key bound to something else in "
-         "Controls keeps that binding."},
+         "Every punch on one key, the letters laid out as the number pad: U and O jabs, J and L hooks, M and period "
+         "uppercuts (left and right), or on the number pad (NumLock on) 7 and 9 jabs, 4 and 6 hooks, 1 and 3 uppercuts; "
+         "with Space the haymaker, with left Shift to the body. Either Ctrl or right Shift blocks, aimed with U I O or 7 "
+         "8 9 (up-left, up, up-right) and J K L or 4 5 6 (down-left, down, down-right): up and down guard the head and "
+         "body, the diagonals parry. A key bound to something else in Controls keeps that binding."},
     },
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it

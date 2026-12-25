@@ -98,7 +98,7 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **Arena reverb** | Punches, the crowd and the ring sounds get the arena reverb the console's sound chip put on them, at the levels each venue sets; the **Arena reverb** setting (Game page) turns it off, down or up. **Arena reverb sound** picks whose reverb: the PS2's (the default), the "Studio Large" reverb the PS2 version's sound chip played in every venue, built in; or the Xbox's. |
 | **Achievements** | 10, for the Career's wins, knockouts and belts, a created champ, the fight store and a retirement, kept in `achievements.toml` beside the game. |
 | **Unlock everything** | One setting (the **Game** page) makes every venue, boxer, and Create Champ and fight store item available; your save keeps its own progress. |
-| **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl or the right mouse button blocks. WASD moves, Shift leans. |
+| **Mouse and keyboard** | Total Punch Control on the mouse: flick it for jabs, hooks and uppercuts, as the right stick, or move it as the stick's position (trackpads). Every punch on its own key too, Space for haymakers, Ctrl, right Shift or the right mouse button blocks. WASD moves, left Shift leans. |
 | **Mouse in the menus** | A pointer: the row under it is highlighted, click to choose, right click goes back, the wheel moves the selection. |
 | **Typing** | Names go straight into the on-screen keyboard from the PC keyboard: Enter is done, Escape cancels. |
 | **LAN and online play** | Host or join a fight against a friend from the title menu. |
@@ -282,14 +282,14 @@ on 3 to 6 they press the face buttons those configurations punch with. In a figh
 | Action | Keyboard and mouse | Pad (configuration 1) |
 |---|---|---|
 | Move | W A S D | left stick |
-| Jab, left / right | U / I, or number pad 7 / 9 | right stick |
-| Hook, left / right | J / K, or number pad 4 / 6 | right stick |
-| Uppercut, left / right | M / comma, or number pad 1 / 3 | right stick |
+| Jab, left / right | U / O, or number pad 7 / 9 | right stick |
+| Hook, left / right | J / L, or number pad 4 / 6 | right stick |
+| Uppercut, left / right | M / period, or number pad 1 / 3 | right stick |
 | Haymaker | Space with a punch key | right stick, wound up |
 | Punch with the mouse | flick it (Mouse punching: stick speed), or move and pause (stick position, for trackpads) | right stick |
-| Lean; with a punch, to the body | Shift | LT |
-| Block | either Ctrl, or the right mouse button; held, the guard stays where you aimed it | RT |
-| Aim the block | while Ctrl is held: number pad 8 / 5 or Up / Down for the head / body, 7 9 4 6 or the arrows' diagonals to parry | right stick |
+| Lean; with a punch, to the body | left Shift | LT |
+| Block | either Ctrl, right Shift, or the right mouse button; held, the guard stays where you aimed it | RT |
+| Aim the block | while a block key is held: I / K, number pad 8 / 5 or Up / Down for the head / body; U O J L, number pad 7 9 4 6 or the arrows' diagonals to parry | right stick |
 | Signature punch | F, E | A, LB |
 | Illegal blow | G, R | B, RB |
 | Taunt | T | X |
