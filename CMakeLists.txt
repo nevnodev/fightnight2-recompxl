@@ -45,6 +45,8 @@ endif()
 
 # target name = GAME_EXE in build.bat, xbe = GAME_XBE
 add_xbe_image(FightNight2 default.xbe fightnight2.toml ${GAME_PARTITIONS} game)
+# voice chat (src/game/voice.cpp): the microphone and its playback through SDL's audio, on every platform
+set_source_files_properties(src/game/voice.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
 
 # launcher/icon.ico, when there is one: the game's icon too (resource 1, which the window class loads)
 if(WIN32 AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/launcher/icon.ico)

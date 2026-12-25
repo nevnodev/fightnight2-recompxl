@@ -99,6 +99,12 @@ namespace fn2 {
 void LanMenuLinked();  // menus.cpp
 bool OnlineSessionOver();  // menus.cpp: true: back to the server's lobby
 void LanRulesLeave();      // lan_rules.cpp: the host's rules screen left for the title
+namespace voice {          // voice.cpp: voice chat on the session's path
+void Start();
+bool TakeOutgoing(std::vector<uint8_t>& p);
+bool IsVoice(const void* p, int n);
+void Incoming(const void* p, int n);
+}
 std::string Screen();  // screens.cpp
 void LanRulesOut(int8_t* out);  // lan_rules.cpp
 void LanRulesIn(const int8_t* in);
@@ -437,12 +443,26 @@ void ScheduleResync() {
 }
 
 void Receive() {
-    Packet pk;
+    // voice chat (voice.cpp): its packets out on the session's path, and in beside ours
+    fn2::voice::Start();
+    if (g.lan) {
+        std::vector<uint8_t> v;
+        while (fn2::voice::TakeOutgoing(v))
+            sendto(g.sock, (const char*)v.data(), int(v.size()), 0, (const sockaddr*)&g.peer, sizeof g.peer);
+    }
+    struct {
+        alignas(Packet) uint8_t raw[1500];
+    } in;
+    Packet& pk = *reinterpret_cast<Packet*>(in.raw);
     for (;;) {
         sockaddr_in from{};
         socklen_t from_len = sizeof from;
-        const int n = recvfrom(g.sock, (char*)&pk, sizeof pk, 0, (sockaddr*)&from, &from_len);
+        const int n = recvfrom(g.sock, (char*)in.raw, sizeof in.raw, 0, (sockaddr*)&from, &from_len);
         if (n < 0) return;
+        if (fn2::voice::IsVoice(in.raw, n)) {
+            if (g.lan) fn2::voice::Incoming(in.raw, n);
+            continue;
+        }
         if (n != int(sizeof pk) || pk.magic != kMagic) {
             LanStray(&pk, n, from);
             continue;
@@ -1764,6 +1784,7 @@ void LanCancel() {
 }
 
 bool LanLinked() { return g.on && g.lan; }
+bool VoiceLive() { return g.on && g.lan; }  // voice.cpp: voice chat runs while a session is on
 
 // screens.cpp: FeInitScreen (a menu screen came up)
 void ScreenChanged() {

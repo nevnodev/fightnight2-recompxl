@@ -52,6 +52,9 @@ extern const char* const kReverbSoundChoices[];
 uint32_t ReverbIr(const float** lr, uint32_t* frames);
 float ReverbIrGain();
 extern bool punch_keys;                                  // punch_input.cpp
+extern uint32_t voice_chat, voice_volume;                // src/game/voice.cpp
+extern const char* const kVoiceChatChoices[];
+extern const char* const kVoiceVolumeChoices[];
 const char* const kMousePunchChoices[] = {"Stick speed (as before)", "Stick position (trackpad friendly)", nullptr};
 bool HudKey(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
 bool PunchKeyMessage(uint32_t msg, uintptr_t wp, intptr_t lp);  // punch_input.cpp: the comma by message
@@ -200,6 +203,13 @@ const app::GameInfo app::kGame = {
         {"reverb_sound", nullptr, &fn2::reverb_sound, "Arena reverb",
          "The reverb on punches, the crowd and the other fight sounds: the PS2's, the \"Studio Large\" reverb its "
          "sound chip played in every venue, or the Xbox's, set for each venue.", fn2::kReverbSoundChoices},
+        {"voice_chat", nullptr, &fn2::voice_chat, "Voice chat",
+         "Talk with the other player in a LAN or online fight, from controller select to the end. Push to talk: hold "
+         "the ` key (left of 1, under Esc) while you speak. Open mic: you are heard whenever you speak louder than the "
+         "room. Off: the microphone stays closed and the other player is not heard. The microphone is your system's "
+         "default one, and it is open only during a session.", fn2::kVoiceChatChoices},
+        {"voice_volume", nullptr, &fn2::voice_volume, "Voice chat volume",
+         "How loud the other player's voice plays.", fn2::kVoiceVolumeChoices},
         {"mouse_punch", nullptr, &fn2::mouse_punch, "Mouse punching",
          "Stick position: the mouse moves the right stick's point and it springs back to the middle when the mouse "
          "rests, so a punch is one stroke and a pause (sweep round for hooks and uppercuts); made for trackpads. "

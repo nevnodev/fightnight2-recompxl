@@ -102,6 +102,7 @@ the game's own picture, and with smooth motion on, the fights at your frame rate
 | **Mouse in the menus** | A pointer: the row under it is highlighted, click to choose, right click goes back, the wheel moves the selection. |
 | **Typing** | Names go straight into the on-screen keyboard from the PC keyboard: Enter is done, Escape cancels. |
 | **LAN and online play** | Host or join a fight against a friend from the title menu. |
+| **Voice chat** | Talk with the other player during a LAN or online fight: push to talk on the ` key, open mic, or off (Settings > Voice chat). |
 | **Controllers** | Xbox, PlayStation and Switch pads with hot plugging and rumble. **Modern button pictures** show today's Xbox pad: LB and RB for White and Black, LT and RT, View and Menu. |
 | **Quality of life** | Skip the intro movies, Quit Game on the title menu, hide the HUD (F9), F12 screenshots at full resolution, Alt+Enter for full screen, English, German or French, an optional boot splash (`splash.png` beside the game). |
 
