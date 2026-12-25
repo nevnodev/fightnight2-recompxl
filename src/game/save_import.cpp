@@ -2,11 +2,11 @@
 //
 //   FightNight2.exe --import-save [file]   or a save dropped on FightNight2.exe
 //
-// No window of the game's: Windows' own file picker and message boxes, which screen readers read. The save is written
-// into a profile that already exists here (made in the game: My Corner > Options > Profile Manager), which keeps its
-// name: the game finds a profile's folder from its name by a rule of the console's own code (the folder names look
-// random), so a profile under a new name in a folder of ours is never found. The profile replaced is copied to
-// import_backup first.
+// No window of the game's: Windows' own file picker and message boxes, which screen readers read. The save becomes a
+// new profile under its own name, or replaces the profile of that name (or another the player picks), which is copied
+// to import_backup first. A profile's folder is named from its name, as the console's XAPI does it (0x249A28): over
+// the name's UTF-16 characters h = (h * 0x10000 + c) mod 0xFFFFFFFFFFC5, written as 12 upper-case hex digits; the
+// game opens the folder that rule gives, so a profile in any other folder is never found.
 //
 // Profiles (UDATA/45410055/<folder>/profile.sav, 14484 bytes): a 20-byte HMAC-SHA1 of the rest, keyed with the
 // kernel's XboxSignatureKey (16 zero bytes in this runtime: a console's save is re-signed here), then the profile.
@@ -20,8 +20,8 @@
 //     843 + 44 * k    912 + 52 * k    151 boxers' records: Xbox bytes 0..17 = PS2 0..17, 21..29 = 20..28,
 //                                     37..39 = 36..38, 43 = 48; the rest zero
 //     10802..14484    12070..15748    the created boxers, then the profile's name (kept: the slot's own)
-// The rest of the Xbox profile stays as the slot had it: its first bytes (20..53, flags that PS2 keeps as wider values
-// in 4..115, not matched yet) and 124..148.
+// The rest stays as the profile replaced had it, or zero in a new one (as a new profile is): its first bytes (20..53,
+// flags that PS2 keeps as wider values in 4..115, not matched yet) and 124..148.
 // The PS2 card: a PCSX2 or raw memory card image (8 MB, with or without the 16-byte spare area a page), its format as
 // documented publicly (superblock, indirect FAT, 512-byte directory entries); or an EMS .psu export; or the save file.
 #ifdef _WIN32
@@ -310,6 +310,31 @@ struct Slot {
     std::string name;
 };
 
+// the folder XAPI gives a save of this name (above)
+std::string FolderFor(const std::string& name) {
+    uint64_t h = 0;
+    for (unsigned char c : name) h = ((h << 16) + c) % 0xFFFFFFFFFFC5ull;
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%012llX", static_cast<unsigned long long>(h));
+    return buf;
+}
+
+// a profile's name as the game takes it: printable ASCII, 15 letters at most (the profile's own copy is 16 bytes)
+std::string CleanName(std::string n) {
+    std::string r;
+    for (char c : n)
+        if (c >= 0x20 && c < 0x7F) r += c;
+    while (!r.empty() && r.back() == ' ') r.pop_back();
+    if (r.size() > 15) r.resize(15);
+    return r.empty() ? "IMPORTED" : r;
+}
+
+Bytes Meta(const std::string& name) {
+    Bytes b = {0xFF, 0xFE};
+    for (char c : "Name=" + name + "\r\n") b.push_back(uint8_t(c)), b.push_back(0);
+    return b;
+}
+
 std::string MetaName(const fs::path& folder) {
     const Bytes b = ReadFile(folder / "SaveMeta.xbx");
     std::string s;  // UTF-16 "Name=..." with a BOM
@@ -419,47 +444,70 @@ int SaveImportRun() {
     }
     const fs::path title = Saves();
     std::vector<Slot> slots = Slots(title);
-    if (slots.empty()) {
-        Box("There's no profile on this PC to put it in yet. Start the game, go to My Corner, Options, Profile Manager, "
-            "and create a profile. Then import again.",
-            MB_OK | MB_ICONINFORMATION);
-        return 1;
-    }
     int done = 0;
+    // the save written into folder (a new one, or one replaced: backed up first) as the profile `name`
+    auto write = [&](const Found& f, const fs::path& folder, const std::string& name, const std::string& what) {
+        std::error_code ec;
+        const bool had = fs::exists(folder / "profile.sav", ec);
+        const Bytes old = had ? ReadFile(folder / "profile.sav") : Bytes();
+        Bytes now = f.ps2 ? Convert(f.data, old.size() == kXboxSize ? old : Bytes(kXboxSize, 0)) : f.data;
+        std::memset(now.data() + kNameAt, 0, kXboxSize - kNameAt);
+        std::memcpy(now.data() + kNameAt, name.data(), name.size());
+        Sign(now);
+        fs::path backup;
+        if (had) {
+            backup = app::ExeDir() / "import_backup" / (U8(folder.filename()) + "-" + name);
+            for (int n = 2; fs::exists(backup, ec); n++)
+                backup = app::ExeDir() / "import_backup" / (U8(folder.filename()) + "-" + name + "-" + std::to_string(n));
+            fs::create_directories(backup, ec);
+            fs::copy(folder, backup, fs::copy_options::recursive, ec);
+        } else {
+            fs::create_directories(folder, ec);
+            if (!ec && !fs::exists(folder / "saveimage.xbx", ec) && fs::exists(title / "SaveImage.xbx", ec))
+                fs::copy_file(title / "SaveImage.xbx", folder / "saveimage.xbx", ec);
+            ec.clear();
+            WriteFile(folder / "SaveMeta.xbx", Meta(name));
+        }
+        if (ec || !WriteFile(folder / "profile.sav", now)) {
+            Box("The profile " + name + " couldn't be written. Is the game running? Close it and try again.", MB_OK | MB_ICONERROR);
+            return false;
+        }
+        LOGR("save import: %s as %s in %s%s", what.c_str(), name.c_str(), U8(folder).c_str(),
+             backup.empty() ? "" : (", the old one in " + U8(backup)).c_str());
+        done++;
+        Box("Done: " + what + " is now the profile " + name + ". Load " + name +
+                " in the game: My Corner, Options, Profile Manager, Load Profile.",
+            MB_OK | MB_ICONINFORMATION);
+        return true;
+    };
     for (const Found& f : found) {
         const std::string what = std::string(f.ps2 ? "the PS2 profile " : "the Xbox profile ") + f.name;
+        const std::string name = CleanName(f.name);
         if (found.size() > 1 && Box("Import " + what + "?", MB_YESNO | MB_ICONQUESTION) != IDYES) continue;
+        const fs::path own = title / FolderFor(name);
+        auto same = std::find_if(slots.begin(), slots.end(), [&](const Slot& s) { return s.name == name; });
+        std::error_code ec;
+        const bool taken = same != slots.end() || fs::exists(own / "profile.sav", ec);
+        const std::string q = taken ? "A profile named " + name + " is already on this PC. Replace it with " + what +
+                                          "?\n\nThe old one is kept in the import_backup folder. No lets you pick another profile to fill."
+                                    : "Import " + what + " as a new profile named " + name +
+                                          "?\n\nNo lets you pick one of your profiles to fill instead.";
+        if (Box(q, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            if (!write(f, own, name, what)) return 1;
+            if (same != slots.end()) slots.erase(same);
+            continue;
+        }
         for (size_t i = 0; i < slots.size(); i++) {
             const Slot& s = slots[i];
-            const std::string q = "Put " + what + " into this PC's profile " + s.name + "?\n\n" + s.name +
-                                  "'s progress is replaced, and keeps its name. The old one is kept in the import_backup folder."
-                                  "\n\nNo goes on to the next profile.";
-            if (Box(q, MB_YESNO | MB_ICONQUESTION) != IDYES) continue;
-            const Bytes old = ReadFile(s.folder / "profile.sav");
-            Bytes now = f.ps2 ? Convert(f.data, old) : f.data;
-            std::memcpy(now.data() + kNameAt, old.data() + kNameAt, kXboxSize - kNameAt);  // the slot's name
-            Sign(now);
-            std::error_code ec;
-            fs::path backup = app::ExeDir() / "import_backup" / (U8(s.folder.filename()) + "-" + s.name);
-            for (int n = 2; fs::exists(backup, ec); n++)
-                backup = app::ExeDir() / "import_backup" / (U8(s.folder.filename()) + "-" + s.name + "-" + std::to_string(n));
-            fs::create_directories(backup, ec);
-            fs::copy(s.folder, backup, fs::copy_options::recursive, ec);
-            if (ec || !WriteFile(s.folder / "profile.sav", now)) {
-                Box("The profile " + s.name + " couldn't be written. Is the game running? Close it and try again.",
-                    MB_OK | MB_ICONERROR);
-                return 1;
-            }
-            LOGR("save import: %s into %s (%s), the old one in %s", what.c_str(), s.name.c_str(),
-                 U8(s.folder).c_str(), U8(backup).c_str());
-            done++;
-            Box("Done: " + what + " is now in the profile " + s.name +
-                    ". Load " + s.name + " in the game's Profile Manager to play it.",
-                MB_OK | MB_ICONINFORMATION);
+            if (s.name == name) continue;
+            const std::string q2 = "Put " + what + " into this PC's profile " + s.name + "?\n\n" + s.name +
+                                   "'s progress is replaced, and keeps its name. The old one is kept in the import_backup folder."
+                                   "\n\nNo goes on to the next profile.";
+            if (Box(q2, MB_YESNO | MB_ICONQUESTION) != IDYES) continue;
+            if (!write(f, s.folder, s.name, what)) return 1;
             slots.erase(slots.begin() + std::ptrdiff_t(i));
             break;
         }
-        if (slots.empty()) break;
     }
     return done ? 0 : 1;
 #else
