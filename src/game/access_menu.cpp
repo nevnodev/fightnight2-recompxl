@@ -1491,7 +1491,16 @@ void MenuOnCommand(const char* cmd) {
 }
 
 // a text field got its text: id is what the movie set ("$1000"), text what it shows after lookup ("PLAY NOW")
+static volatile ULONGLONG g_quiet_until;
+// the texts drawn for the next ms are not read (CUSTOM TRACKS renaming its rows for another page of songs: the rows'
+// redraws taken for a move put the reader's focus on the wrong row)
+void MenuQuiet(int ms) {
+    EnterCriticalSection(&g_lock);
+    g_quiet_until = GetTickCount64() + (ULONGLONG)ms;
+    LeaveCriticalSection(&g_lock);
+}
 void MenuOnText(const char* id, const char* text_in) {
+    if (GetTickCount64() < g_quiet_until) return;
     if (id && !StrCmpNA_(id, "$FN2M", 5) && (id[5] == 'T' || fn2::OwnMenuUp() || GetTickCount64() < g_own_until)) return;
     // the game's popup our real menus are drawn over ($FN2POP0..3, YES and NO): its buttons redraw as the cursor moves
     // under our rows, but they are not on the screen to pick

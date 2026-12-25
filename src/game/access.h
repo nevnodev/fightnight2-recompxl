@@ -103,6 +103,7 @@ void MenuInit(void);
 void MenuOnCommand(const char* cmd);
 void MenuOnText(const char* id, const char* text);
 void MenuTick(void);
+void MenuQuiet(int ms);  // the texts drawn for that long not read (a screen of ours redrawing its rows)
 void MenuOwnShown(const char* focus);  // menus.cpp shows a real menu of its own and says it (focus: its first row):
                                        // its first draw is not read
 void MenuOnGameTitle(const char* text);

@@ -266,13 +266,14 @@ void CustomTracksScreenEnter() {
 }
 
 // each front end pad update (lan_rules.cpp): on the CUSTOM TRACKS screen with more than eight songs, the left bumper
-// (white) or right bumper (black) shows the page before or after: the rows' switches kept, the song rows renamed and
+// (white) or trigger, or the right bumper (black) or trigger, shows the page before or after: the rows' switches kept, the song rows renamed and
 // set, the page said
 std::string MenuAskAS(X86Context& ctx, const char* fn, const char* path, std::initializer_list<const char*> args);  // menus.cpp
 void CustomTracksPageTick(X86Context& ctx) {
     static bool held_l = false, held_r = false;
     const input::Pad p = input::Poll(0);
-    const bool l = p.analog[5] > 60, r = p.analog[4] > 60;  // white, black
+    // white or LT, black or RT: the menus' page keys (Page Up / Shift+Tab, Page Down / Tab) are the triggers
+    const bool l = p.analog[5] > 60 || p.analog[6] > 60, r = p.analog[4] > 60 || p.analog[7] > 60;
     const bool press_l = l && !held_l, press_r = r && !held_r;
     held_l = l, held_r = r;
     if (!press_l && !press_r) return;
@@ -294,6 +295,7 @@ void CustomTracksPageTick(X86Context& ctx) {
         for (size_t i = 0; i < kMostSongs && first + i < g_songs.size(); i++)
             show.push_back({Upper(g_songs[first + i].name), g_songs[first + i].on});
     }
+    MenuQuiet(150);  // the rows' redraws are not a move
     for (size_t i = 0; i < show.size(); i++) {
         const std::string path = "_root.gMainScreen.Track" + std::to_string(i + 1);
         MenuAskAS(ctx, "setLabel", path.c_str(), {show[i].first.c_str()});

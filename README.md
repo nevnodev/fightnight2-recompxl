@@ -310,7 +310,9 @@ that binding instead of its punch; **Punch keys** and **Mouse punching** are on 
 | Back | Backspace, right click | B |
 | Help | H | Y |
 | The screen's X action | T | X |
-| Back / Start buttons | Tab / Esc | View / Menu |
+| Next page / previous page (Create Champ and other screens with pages) | Page Down or Tab / Page Up or Shift+Tab | RT / LT |
+| Start button | Esc | Menu |
+| Song pages in My Corner > CUSTOM TRACKS (more than eight songs) | the page keys above | RB or RT / LB or LT |
 | The on-screen keyboard | type letters and digits, Backspace deletes, Enter is done, Esc cancels | d-pad and A |
 
 Out of a fight the fight's keys (F, G, C, WASD, the punch keys and the rest) do nothing, so a stray key cannot pick

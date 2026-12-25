@@ -623,7 +623,8 @@ bool BlockHeld(int config) {
     return false;
 }
 
-// Out of a fight only the menus' keys play controller 1: Enter and Backspace (A and B), the arrows, Escape and Tab,
+// Out of a fight only the menus' keys play controller 1: Enter and Backspace (A and B), the arrows, Escape, Tab and
+// Page Up and Down (the page keys, below),
 // the mouse's buttons, T (X, which some screens use) and H, the menus' Help key (Y; C, Y in a fight, is the clinch).
 // The fight's keys (F G, E R, C, Z V, P, W A S D, Shift) are let go there, as the punch keys are (PunchKeys); a
 // controller's own buttons are left alone.
@@ -659,6 +660,14 @@ void MenuKeysOnly(input::Pad& pad) {
         else pad.ry = 0;
     }
     if (GetAsyncKeyState(kMenuHelpKey) & 0x8000) pad.analog[input::kY - input::kA] = 255;
+    // the menus' page keys (NevEd 2026-12-25): Page Down or Tab is RT, Page Up or Shift+Tab LT, which turn the pages of
+    // Create Champ and the other screens with pages (the triggers have no key there but Shift and the right mouse
+    // button). Tab is the Back button no more out of a fight; not while the keyboard types into a field
+    if (KeyboardTypingOpen()) return;
+    const bool tab = GetAsyncKeyState(0x09) & 0x8000, shift = GetAsyncKeyState(0x10) & 0x8000;
+    if (tab && !(physical & (1u << input::kBack))) pad.buttons &= uint16_t(~(1u << input::kBack));
+    if ((GetAsyncKeyState(0x22) & 0x8000) || (tab && !shift)) pad.analog[input::kRT - input::kA] = 255;
+    if ((GetAsyncKeyState(0x21) & 0x8000) || (tab && shift)) pad.analog[input::kLT - input::kA] = 255;
 }
 }  // namespace
 
