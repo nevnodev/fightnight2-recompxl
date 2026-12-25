@@ -13,12 +13,15 @@
 // Its name: the last 28 bytes (from 14456). The PS2 profile (US PS2, SLUS-21161, BASLUS-21161p<NAME>, 15748 bytes)
 // holds the same records, some of them laid out wider (aligned against Xbox and PS2 profiles):
 //     Xbox            PS2             contents
+//     53..124         115..186        the profile's values: a run of FF, counts and u16 stats (laid out alike)
+//     148..196        208..256        more of them (124..148 against PS2's 22 bytes: not matched, the slot's kept)
 //     196..840        256..900        a block of settings, then the three weight classes' rankings (50 boxers each,
 //                                     points and boxer)
 //     843 + 44 * k    912 + 52 * k    151 boxers' records: Xbox bytes 0..17 = PS2 0..17, 21..29 = 20..28,
 //                                     37..39 = 36..38, 43 = 48; the rest zero
 //     10802..14484    12070..15748    the created boxers, then the profile's name (kept: the slot's own)
-// The rest of the Xbox profile (its first bytes: options, money, unlocks) stays as the slot had it.
+// The rest of the Xbox profile stays as the slot had it: its first bytes (20..53, flags that PS2 keeps as wider values
+// in 4..115, not matched yet) and 124..148.
 // The PS2 card: a PCSX2 or raw memory card image (8 MB, with or without the 16-byte spare area a page), its format as
 // documented publicly (superblock, indirect FAT, 512-byte directory entries); or an EMS .psu export; or the save file.
 #ifdef _WIN32
@@ -284,7 +287,9 @@ void FromFile(const fs::path& p, std::vector<Found>& out) {
 Bytes Convert(const Bytes& ps2, const Bytes& slot) {
     Bytes out = slot;
     auto copy = [&](size_t xo, size_t po, size_t n) { std::memcpy(out.data() + xo, ps2.data() + po, n); };
-    copy(196, 256, 644);  // the settings block, then the three rankings
+    copy(53, 115, 124 - 53);   // the profile's own values: a run of ff, then counts and stats (u16), the same layout
+    copy(148, 208, 196 - 148);  // and the block before the rankings
+    copy(196, 256, 644);        // the settings block, then the three rankings
     std::memset(out.data() + 840, 0, 3);
     for (size_t k = 0; k < 151; k++) {
         const size_t p = 912 + 52 * k, x = 843 + 44 * k;
