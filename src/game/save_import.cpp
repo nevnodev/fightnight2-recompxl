@@ -10,7 +10,7 @@
 //
 // Profiles (UDATA/45410055/<folder>/profile.sav, 14484 bytes): a 20-byte HMAC-SHA1 of the rest, keyed with the
 // kernel's XboxSignatureKey (16 zero bytes in this runtime: a console's save is re-signed here), then the profile.
-// Its name: the last 28 bytes (from 14456). The PS2 profile (US PS2, SLUS-21161, BASLUS-21161p<NAME>, 15748 bytes)
+// Its name: 16 bytes from 14456; then the controller setup (CONFIG 1 to 4 at 14476, Options > Controls). The PS2 profile (US PS2, SLUS-21161, BASLUS-21161p<NAME>, 15748 bytes)
 // holds the same records, some of them laid out wider (aligned against Xbox and PS2 profiles):
 //     Xbox            PS2             contents
 //     53..124         115..186        the profile's values: a run of FF, counts and u16 stats (laid out alike)
@@ -19,7 +19,8 @@
 //                                     points and boxer)
 //     843 + 44 * k    912 + 52 * k    151 boxers' records: Xbox bytes 0..17 = PS2 0..17, 21..29 = 20..28,
 //                                     37..39 = 36..38, 43 = 48; the rest zero
-//     10802..14484    12070..15748    the created boxers, then the profile's name (kept: the slot's own)
+//     10802..14484    12070..15748    the created boxers, the profile's name (set: the new or replaced one's),
+//                                     the controller setup
 // The rest stays as the profile replaced had it, or zero in a new one (as a new profile is): its first bytes (20..53,
 // flags that PS2 keeps as wider values in 4..115, not matched yet) and 124..148.
 // The PS2 card: a PCSX2 or raw memory card image (8 MB, with or without the 16-byte spare area a page), its format as
@@ -53,7 +54,7 @@ std::string U8(const fs::path& p) {
     const auto u = p.u8string();
     return std::string(u.begin(), u.end());
 }
-constexpr size_t kXboxSize = 14484, kPs2Size = 15748, kNameAt = 14456;
+constexpr size_t kXboxSize = 14484, kPs2Size = 15748, kNameAt = 14456, kNameSize = 16;
 constexpr const char* kTitleId = "45410055";
 
 // ---- SHA-1 and HMAC (FIPS 180-4, RFC 2104) ----
@@ -257,9 +258,8 @@ void FromPsu(const Bytes& b, std::vector<Found>& out) {
 
 bool IsXboxProfile(const Bytes& b) {
     if (b.size() != kXboxSize) return false;
-    for (size_t i = kNameAt + 16; i < b.size(); i++)
-        if (b[i]) return false;
-    return b[kNameAt] >= 0x20;  // a name
+    // the block every profile has before its rankings (196: FC 00 7C 00 3E 00), and a name
+    return b[196] == 0xFC && b[197] == 0 && b[198] == 0x7C && b[200] == 0x3E && b[kNameAt] >= 0x20;
 }
 
 void FromFile(const fs::path& p, std::vector<Found>& out) {
@@ -301,7 +301,7 @@ Bytes Convert(const Bytes& ps2, const Bytes& slot) {
         r[43] = ps2[p + 48];
     }
     std::memset(out.data() + 7487, 0, 10802 - 7487);
-    copy(10802, 12070, kNameAt - 10802);  // the created boxers; the name stays the slot's
+    copy(10802, 12070, kXboxSize - 10802);  // the created boxers, the name (set after), the controller setup
     return out;
 }
 
@@ -451,7 +451,7 @@ int SaveImportRun() {
         const bool had = fs::exists(folder / "profile.sav", ec);
         const Bytes old = had ? ReadFile(folder / "profile.sav") : Bytes();
         Bytes now = f.ps2 ? Convert(f.data, old.size() == kXboxSize ? old : Bytes(kXboxSize, 0)) : f.data;
-        std::memset(now.data() + kNameAt, 0, kXboxSize - kNameAt);
+        std::memset(now.data() + kNameAt, 0, kNameSize);
         std::memcpy(now.data() + kNameAt, name.data(), name.size());
         Sign(now);
         fs::path backup;
